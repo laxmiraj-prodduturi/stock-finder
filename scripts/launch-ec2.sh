@@ -92,7 +92,7 @@ if [ -z "${SG_ID}" ] || [ "${SG_ID}" = "None" ]; then
     echo "    Creating security group '${SG_NAME}'..."
     SG_ID=$(aws ec2 create-security-group \
         --group-name "${SG_NAME}" \
-        --description "Stock Finder app — SSH + HTTP" \
+        --description "Stock Finder app - SSH + HTTP" \
         --region "${REGION}" \
         --tag-specifications "ResourceType=security-group,Tags=[{Key=Project,Value=${APP_NAME}}]" \
         --query 'GroupId' \
