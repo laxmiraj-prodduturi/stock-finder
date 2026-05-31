@@ -1,0 +1,176 @@
+# Stock Finder — Deployment & Infrastructure
+
+## AWS Instance
+
+| Field | Value |
+|---|---|
+| Instance ID | `i-07a6434db14d346ac` |
+| Region | `us-east-1` (us-east-1d) |
+| Type | `t3.small` (2 vCPU, 2 GB RAM) |
+| OS | Amazon Linux 2023 |
+| Public IP | `98.94.81.13` |
+| SSH Key | `~/.ssh/stockfinder-key.pem` |
+| App URL | http://98.94.81.13/ |
+
+## Volumes
+
+| Device | Size | Mount | Purpose |
+|---|---|---|---|
+| `/dev/xvda` | 20 GB gp3 | `/` | OS + app code |
+| `/dev/xvdb` | 20 GB gp3 | `/data` | MariaDB data (DeleteOnTermination: false) |
+
+## Auto Start / Stop Schedule
+
+Managed by **AWS EventBridge Scheduler** — no Lambda required.
+
+| Schedule | Time | Cron | Timezone |
+|---|---|---|---|
+| `stockfinder-start` | 6:00 AM | `cron(0 6 * * ? *)` | America/New_York |
+| `stockfinder-stop` | 6:00 PM | `cron(0 18 * * ? *)` | America/New_York |
+
+Runs **every day** (7 days/week). Timezone auto-adjusts for EST/EDT.
+
+```bash
+# Disable schedules (e.g. vacation)
+aws scheduler update-schedule --name stockfinder-start --region us-east-1 --state DISABLED \
+  --schedule-expression "cron(0 6 * * ? *)" --schedule-expression-timezone "America/New_York" \
+  --target "$(aws scheduler get-schedule --name stockfinder-start --region us-east-1 --query Target --output json)" \
+  --flexible-time-window '{"Mode":"OFF"}'
+
+# Re-enable
+# (same command with --state ENABLED)
+
+# Delete permanently
+aws scheduler delete-schedule --name stockfinder-start --region us-east-1
+aws scheduler delete-schedule --name stockfinder-stop  --region us-east-1
+
+# Start / stop manually
+aws ec2 start-instances --instance-ids i-07a6434db14d346ac --region us-east-1
+aws ec2 stop-instances  --instance-ids i-07a6434db14d346ac --region us-east-1
+```
+
+## Monthly Cost Estimate
+
+| Resource | Detail | $/month |
+|---|---|---|
+| EC2 t3.small (12 hrs/day × 31 days) | 372 hrs @ $0.0208/hr | ~$7.74 |
+| EBS root 20 GB gp3 | $0.08/GB | $1.60 |
+| EBS data 20 GB gp3 | $0.08/GB | $1.60 |
+| Public IPv4 | $0.005/hr × 744 hrs | $3.65 |
+| **Total** | | **~$14.59/month** |
+
+Always-on (24/7) would be ~$22/month.
+
+## Server Layout
+
+```
+/opt/stockfinder/
+├── .env                  ← secrets (not in git)
+├── .venv/                ← Python virtualenv
+├── api/                  ← FastAPI backend
+│   ├── main.py
+│   ├── auth.py
+│   ├── autotrader.py
+│   ├── database.py
+│   └── ...
+├── ui/
+│   ├── dist/             ← built React app (served by nginx)
+│   └── src/
+├── scripts/
+│   ├── setup-ec2.sh
+│   └── deploy.sh
+└── ...
+
+/data/
+└── (MariaDB data directory — on persistent EBS volume)
+```
+
+## Services
+
+| Service | Command |
+|---|---|
+| API status | `sudo systemctl status stockfinder` |
+| API logs | `sudo journalctl -u stockfinder -f` |
+| Restart API | `sudo systemctl restart stockfinder` |
+| Nginx status | `sudo systemctl status nginx` |
+| MariaDB status | `sudo systemctl status mariadb` |
+
+## Database
+
+- **Engine**: MariaDB 10.5 (MySQL-compatible)
+- **Database**: `stockfinder`
+- **App user**: `stockfinder`
+- **Connection string in `.env`**: `MYSQL_URL=mysql+pymysql://stockfinder:<password>@localhost:3306/stockfinder`
+
+```bash
+# Connect to DB on server
+mysql -u stockfinder -p stockfinder
+
+# Check tables
+SHOW TABLES;
+```
+
+## Authentication
+
+- **Username**: `laxmiraj.p@gmail.com`
+- **Password**: stored as bcrypt hash in `/opt/stockfinder/.env` (`AUTH_PASSWORD_HASH`)
+- **Session**: httpOnly JWT cookie, 24-hour expiry
+- **Secret**: `AUTH_SECRET` in `.env`
+
+To change the password:
+```bash
+ssh -i ~/.ssh/stockfinder-key.pem ec2-user@98.94.81.13
+/opt/stockfinder/.venv/bin/python3 -c "
+import bcrypt
+h = bcrypt.hashpw(b'NewPassword!', bcrypt.gensalt(12)).decode()
+print(h)
+"
+# Copy the hash, then:
+sudo nano /opt/stockfinder/.env   # update AUTH_PASSWORD_HASH=...
+sudo systemctl restart stockfinder
+```
+
+## Deploy an Update
+
+```bash
+# From your Mac, in the stock-finder directory:
+
+# 1. Sync code (never syncs .env)
+rsync -av -e "ssh -i ~/.ssh/stockfinder-key.pem" \
+  --exclude='.env' --exclude='ui/node_modules' --exclude='ui/dist' \
+  --exclude='__pycache__' --exclude='.git' --exclude='*.db' \
+  . ec2-user@98.94.81.13:/home/ec2-user/stockfinder/
+
+# 2. SSH and deploy
+ssh -i ~/.ssh/stockfinder-key.pem ec2-user@98.94.81.13
+sudo cp -r /home/ec2-user/stockfinder/. /opt/stockfinder/
+sudo bash /opt/stockfinder/scripts/deploy.sh
+```
+
+## SSH Access
+
+```bash
+ssh -i ~/.ssh/stockfinder-key.pem ec2-user@98.94.81.13
+```
+
+## Security Group (`stockfinder-sg`)
+
+| Port | Protocol | Source |
+|---|---|---|
+| 22 | TCP | Your IP only |
+| 80 | TCP | 0.0.0.0/0 |
+| 443 | TCP | 0.0.0.0/0 |
+
+## IAM Resources Created
+
+| Resource | Name | Purpose |
+|---|---|---|
+| IAM Role | `stockfinder-scheduler-role` | EventBridge Scheduler → EC2 start/stop |
+| Key Pair | `stockfinder-key` | SSH access |
+| Security Group | `stockfinder-sg` | Firewall rules |
+
+## iPhone Access
+
+Open Safari → `http://98.94.81.13/` → Share → **Add to Home Screen**
+
+Must use Safari (not Chrome) for Add to Home Screen.
