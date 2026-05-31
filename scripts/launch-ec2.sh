@@ -162,14 +162,8 @@ INSTANCE_ID=$(aws ec2 run-instances \
             }
         }
     ]" \
-    --tag-specifications "
-        ResourceType=instance,Tags=[
-            {Key=Name,Value=${APP_NAME}},
-            {Key=Project,Value=${APP_NAME}}
-        ]
-        ResourceType=volume,Tags=[
-            {Key=Project,Value=${APP_NAME}}
-        ]" \
+    --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=${APP_NAME}},{Key=Project,Value=${APP_NAME}}]" \
+    --tag-specifications "ResourceType=volume,Tags=[{Key=Project,Value=${APP_NAME}}]" \
     --query 'Instances[0].InstanceId' \
     --output text)
 
