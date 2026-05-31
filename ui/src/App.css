@@ -3121,3 +3121,158 @@ select { cursor: pointer; }
   transition: color 0.15s, border-color 0.15s;
 }
 .logout-btn:hover { color: var(--red); border-color: var(--red); }
+
+/* ══════════════════════════════════════════════════════════════
+   MOBILE RESPONSIVE — 768px and below (tablets, phones)
+   ══════════════════════════════════════════════════════════════ */
+@media (max-width: 768px) {
+
+  /* ── Global layout ─────────────────────────────────────────── */
+  .app {
+    padding: 12px 12px 80px;
+    /* Safe area for iPhone home bar */
+    padding-bottom: max(80px, calc(60px + env(safe-area-inset-bottom)));
+  }
+  .app-layout { gap: 12px; }
+
+  /* ── Header — stack title row and controls vertically ───────── */
+  .app-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    margin-bottom: 14px;
+    padding-bottom: 12px;
+  }
+  .app-title-row {
+    justify-content: space-between;
+    align-items: center;
+  }
+  .header-right {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  /* ── Nav — horizontal scroll strip ─────────────────────────── */
+  .app-nav {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+    flex-wrap: nowrap;
+  }
+  .app-nav::-webkit-scrollbar { display: none; }
+  .nav-tab {
+    flex-shrink: 0;
+    font-size: 12px;
+    padding: 8px 14px;
+    min-height: 38px;
+    white-space: nowrap;
+  }
+
+  /* ── Agent toggle — full width ──────────────────────────────── */
+  .agent-global-wrap { width: 100%; }
+  .agent-global-btn { flex: 1; text-align: center; min-height: 34px; }
+
+  /* ── Logout button ──────────────────────────────────────────── */
+  .logout-btn { align-self: flex-end; }
+
+  /* ── Watchlist panel — remove sticky on mobile ──────────────── */
+  .watchlist-panel { position: static; top: auto; }
+
+  /* ── AutoPilot: session header ──────────────────────────────── */
+  .ap-header {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 14px 16px;
+    gap: 12px;
+  }
+  .ap-header-right { flex-wrap: wrap; }
+
+  /* ── AutoPilot: risk gauges — 2 col grid ────────────────────── */
+  .ap-gauges {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .ap-gauge-card { min-width: 0; padding: 12px 14px; }
+  .ap-gauge-card--wide { grid-column: 1 / -1; }
+
+  /* ── AutoPilot: market regime — 2 cols ──────────────────────── */
+  .ap-regime-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+
+  /* ── AutoPilot: start form ──────────────────────────────────── */
+  .ap-start-form { padding: 16px; }
+  .form-row {
+    flex-direction: column !important;
+    gap: 10px !important;
+  }
+  .form-group { min-width: 0 !important; flex: 1 1 auto !important; }
+
+  /* ── AutoPilot: journal feed rows ───────────────────────────── */
+  .ap-feed-row {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  /* ── ScanForm ───────────────────────────────────────────────── */
+  .scan-form { padding: 16px; }
+
+  /* ── Login ──────────────────────────────────────────────────── */
+  .login-overlay {
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+    align-items: flex-start;
+    padding-top: max(40px, env(safe-area-inset-top));
+  }
+  .login-card { margin: 16px; padding: 28px 20px; }
+}
+
+/* ══════════════════════════════════════════════════════════════
+   MOBILE RESPONSIVE — 480px and below (iPhone SE, most phones)
+   ══════════════════════════════════════════════════════════════ */
+@media (max-width: 480px) {
+  .app { padding: 8px 8px max(70px, calc(50px + env(safe-area-inset-bottom))); }
+
+  /* ── Hide tagline to save vertical space ───────────────────── */
+  .app-subtitle { display: none; }
+
+  /* ── Tighter header ─────────────────────────────────────────── */
+  .app-header h1 { font-size: 17px; }
+  .app-header { gap: 8px; margin-bottom: 10px; padding-bottom: 10px; }
+
+  /* ── Smaller nav tabs ───────────────────────────────────────── */
+  .nav-tab { font-size: 11px; padding: 7px 10px; min-height: 36px; }
+
+  /* ── Agent toggle compact ───────────────────────────────────── */
+  .agent-global-btn { font-size: 11px; padding: 4px 8px; }
+
+  /* ── AutoPilot: gauge values smaller ────────────────────────── */
+  .ap-gauge-value { font-size: 18px; }
+  .ap-gauge-label { font-size: 9px; }
+
+  /* ── AutoPilot: section headers ─────────────────────────────── */
+  .ap-section-title { padding: 10px 12px; font-size: 10px; }
+
+  /* ── AutoPilot: start form ──────────────────────────────────── */
+  .ap-start-form { padding: 12px; }
+  .ap-start-title { font-size: 14px; }
+
+  /* ── Tables — tighter on small screens ─────────────────────── */
+  .ap-table th, .ap-table td { font-size: 11px; padding: 7px 8px; }
+  .port-table th, .port-table td { font-size: 11px; padding: 6px 8px; }
+  .scr-table th, .scr-table td { font-size: 11px; padding: 6px 8px; }
+  .wls-table th, .wls-table td { font-size: 11px; padding: 6px 8px; }
+  .orders-table th, .orders-table td { font-size: 11px; }
+
+  /* ── Watchlist panel ────────────────────────────────────────── */
+  .watchlist-panel { padding: 12px; }
+  .wl-title { font-size: 9px; }
+
+  /* ── Cards / sections ───────────────────────────────────────── */
+  .ap-regime-grid { grid-template-columns: 1fr 1fr; gap: 6px; }
+  .ap-regime-card { padding: 8px 10px; }
+
+  /* ── Login ──────────────────────────────────────────────────── */
+  .login-card { padding: 24px 16px; }
+  .login-title { font-size: 19px; }
+}
