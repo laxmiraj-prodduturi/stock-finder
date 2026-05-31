@@ -1,0 +1,463 @@
+import { useEffect, useState, useCallback } from 'react'
+
+const TIER_COLOR = { S: '#ff4d4d', A: '#ff9500', B: '#ffd60a', C: '#34c759' }
+const TIER_BG    = { S: 'rgba(255,77,77,0.12)', A: 'rgba(255,149,0,0.12)', B: 'rgba(255,214,10,0.12)', C: 'rgba(52,199,89,0.12)' }
+
+function fmt(n, d = 2) {
+  const v = Number(n)
+  return Number.isFinite(v) ? v.toFixed(d) : '—'
+}
+function fmtVol(n) {
+  if (!n) return '—'
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M'
+  if (n >= 1e3) return (n / 1e3).toFixed(0) + 'K'
+  return String(n)
+}
+function fmtPct(n) {
+  const v = Number(n)
+  if (!Number.isFinite(v)) return '—'
+  return (v > 0 ? '+' : '') + v.toFixed(2) + '%'
+}
+
+// ── VWAP Level Bar ─────────────────────────────────────────────────────────
+
+function LevelBar({ plan }) {
+  if (!plan || plan.error) return null
+  const { prev_low, prev_high, entry_price, target_price, stop_price,
+          vwap_zone_low, vwap_zone_high, pm_price } = plan
+
+  const lo  = Math.min(prev_low,  stop_price,  pm_price) * 0.998
+  const hi  = Math.max(prev_high, target_price, pm_price) * 1.002
+  const rng = hi - lo
+
+  function pct(v) { return `${Math.max(0, Math.min(100, ((v - lo) / rng) * 100)).toFixed(1)}%` }
+
+  const markers = [
+    { label: 'Stop',   price: stop_price,   color: '#ff4d4d', above: false },
+    { label: 'Prev L', price: prev_low,      color: '#888',    above: false },
+    { label: 'Entry',  price: entry_price,   color: '#fff',    above: true  },
+    { label: 'Prev C', price: plan.prev_close, color: '#aaa',  above: true  },
+    { label: 'VWAP ▲', price: vwap_zone_high, color: '#6ec6ff', above: false },
+    { label: 'Target', price: target_price,  color: '#34c759', above: true  },
+    { label: 'Prev H', price: prev_high,     color: '#888',    above: true  },
+    { label: 'PM',     price: pm_price,      color: '#ffd60a', above: false },
+  ]
+
+  return (
+    <div style={{ position: 'relative', height: 80, margin: '12px 0 20px' }}>
+      {/* Track */}
+      <div style={{
+        position: 'absolute', left: 0, right: 0, top: '50%',
+        height: 2, background: 'rgba(255,255,255,0.1)', transform: 'translateY(-50%)',
+      }} />
+      {/* VWAP zone band */}
+      <div style={{
+        position: 'absolute',
+        left:  pct(vwap_zone_low),
+        width: `${((vwap_zone_high - vwap_zone_low) / rng * 100).toFixed(1)}%`,
+        top: '30%', height: '40%',
+        background: 'rgba(110,198,255,0.15)',
+        border: '1px solid rgba(110,198,255,0.4)',
+        borderRadius: 3,
+      }} />
+      {/* Markers */}
+      {markers.map((m, i) => (
+        <div key={i} style={{
+          position: 'absolute',
+          left: pct(m.price),
+          transform: 'translateX(-50%)',
+          top: m.above ? 0 : '60%',
+          display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2,
+        }}>
+          <div style={{
+            width: 2, height: m.above ? 20 : 20,
+            background: m.color, opacity: 0.8,
+          }} />
+          <div style={{ fontSize: 9, color: m.color, whiteSpace: 'nowrap', fontWeight: 600 }}>
+            {m.label}
+          </div>
+          <div style={{ fontSize: 9, color: m.color, whiteSpace: 'nowrap' }}>
+            ${fmt(m.price)}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+// ── Trade Plan Panel ───────────────────────────────────────────────────────
+
+function TradePlan({ plan, loading }) {
+  if (loading) return (
+    <div style={{ padding: '20px 0', textAlign: 'center', color: 'var(--muted)' }}>
+      Calculating trade plan…
+    </div>
+  )
+  if (!plan) return null
+  if (plan.error) return (
+    <div style={{ color: 'var(--red)', padding: '12px 0', fontSize: 13 }}>
+      Could not compute plan: {plan.error}
+    </div>
+  )
+
+  const isLong = plan.direction === 'long'
+  const dirColor = isLong ? 'var(--green)' : 'var(--red)'
+  const gapColor = plan.gap_pct > 0 ? 'var(--green)' : plan.gap_pct < 0 ? 'var(--red)' : 'var(--muted)'
+
+  return (
+    <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 16, marginTop: 4 }}>
+
+      {/* Direction + Gap */}
+      <div style={{ display: 'flex', gap: 12, marginBottom: 14, flexWrap: 'wrap', alignItems: 'center' }}>
+        <span style={{
+          fontWeight: 700, fontSize: 13, padding: '3px 10px', borderRadius: 5,
+          background: isLong ? 'rgba(52,199,89,0.15)' : 'rgba(255,77,77,0.15)',
+          color: dirColor, border: `1px solid ${dirColor}`,
+        }}>
+          {isLong ? '▲ LONG' : '▼ SHORT'} SETUP
+        </span>
+        <span style={{ fontSize: 12, color: gapColor }}>
+          Gap {fmtPct(plan.gap_pct)} · PM ${fmt(plan.pm_price)}
+        </span>
+        <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+          ATR ${fmt(plan.atr)} · Avg Vol {fmtVol(plan.avg_volume_10d)}
+        </span>
+      </div>
+
+      {/* Level Bar */}
+      <LevelBar plan={plan} />
+
+      {/* Steps grid */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
+
+        {/* Step 1 — Pre-market levels */}
+        <div style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 8, padding: '10px 12px', border: '1px solid rgba(255,255,255,0.07)' }}>
+          <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, marginBottom: 8, letterSpacing: 0.5 }}>
+            STEP 1 — PRE-MARKET LEVELS
+          </div>
+          {[
+            { label: 'Prev Close', val: `$${fmt(plan.prev_close)}`, color: '#aaa' },
+            { label: 'Prev High',  val: `$${fmt(plan.prev_high)}`,  color: 'var(--green)' },
+            { label: 'Prev Low',   val: `$${fmt(plan.prev_low)}`,   color: 'var(--red)' },
+            { label: 'PM Price',   val: `$${fmt(plan.pm_price)}`,   color: 'var(--yellow)' },
+            { label: 'VWAP Zone',  val: `$${fmt(plan.vwap_zone_low)}–$${fmt(plan.vwap_zone_high)}`, color: '#6ec6ff' },
+          ].map(r => (
+            <div key={r.label} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 12 }}>
+              <span style={{ color: 'var(--muted)' }}>{r.label}</span>
+              <span style={{ fontWeight: 600, color: r.color }}>{r.val}</span>
+            </div>
+          ))}
+        </div>
+
+        {/* Step 4 — Entry execution */}
+        <div style={{ background: 'rgba(255,255,255,0.03)', borderRadius: 8, padding: '10px 12px', border: '1px solid rgba(255,255,255,0.07)' }}>
+          <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, marginBottom: 8, letterSpacing: 0.5 }}>
+            STEP 4 — ENTRY EXECUTION
+          </div>
+          {[
+            { label: `${isLong ? 'BUY' : 'SELL SHORT'} 200 shares`, val: `@ $${fmt(plan.entry_price)}`, color: '#fff', bold: true },
+            { label: 'Target (limit)',  val: `$${fmt(plan.target_price)}`, color: 'var(--green)' },
+            { label: 'Stop (auto)',     val: `$${fmt(plan.stop_price)}`,   color: 'var(--red)' },
+            { label: 'R:R ratio',       val: `1:${fmt(plan.rr_ratio, 1)}`, color: 'var(--yellow)' },
+          ].map(r => (
+            <div key={r.label} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 12 }}>
+              <span style={{ color: 'var(--muted)' }}>{r.label}</span>
+              <span style={{ fontWeight: r.bold ? 700 : 600, color: r.color }}>{r.val}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Outcome scenarios */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 14 }}>
+        <div style={{ background: 'rgba(52,199,89,0.08)', border: '1px solid rgba(52,199,89,0.3)', borderRadius: 8, padding: '10px 12px' }}>
+          <div style={{ fontSize: 12, color: 'var(--green)', fontWeight: 700, marginBottom: 4 }}>
+            ✅ WIN — hits ${fmt(plan.target_price)}
+          </div>
+          <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--green)' }}>
+            +${fmt(plan.max_gain_200)}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--muted)' }}>200 shares × ${fmt(plan.target_gain)}</div>
+        </div>
+        <div style={{ background: 'rgba(255,77,77,0.08)', border: '1px solid rgba(255,77,77,0.3)', borderRadius: 8, padding: '10px 12px' }}>
+          <div style={{ fontSize: 12, color: 'var(--red)', fontWeight: 700, marginBottom: 4 }}>
+            ❌ LOSS — hits ${fmt(plan.stop_price)}
+          </div>
+          <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--red)' }}>
+            −${fmt(plan.max_loss_200)}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--muted)' }}>200 shares × ${fmt(plan.stop_loss)}</div>
+        </div>
+      </div>
+
+      {/* Notes */}
+      <div style={{ background: 'rgba(255,255,255,0.02)', borderRadius: 8, padding: '10px 12px', border: '1px solid rgba(255,255,255,0.06)' }}>
+        <div style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, marginBottom: 8, letterSpacing: 0.5 }}>
+          EXECUTION NOTES
+        </div>
+        {(plan.notes || []).map((note, i) => (
+          <div key={i} style={{ display: 'flex', gap: 8, marginBottom: 5, fontSize: 12, color: 'rgba(255,255,255,0.75)' }}>
+            <span style={{ color: 'var(--muted)', flexShrink: 0 }}>›</span>
+            <span>{note}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// ── Pick Card ──────────────────────────────────────────────────────────────
+
+function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
+  const tierColor = TIER_COLOR[pick.tier] || 'var(--muted)'
+  const tierBg    = TIER_BG[pick.tier]    || 'rgba(255,255,255,0.05)'
+
+  return (
+    <div style={{
+      border: expanded ? `2px solid ${tierColor}` : '1px solid rgba(255,255,255,0.1)',
+      borderRadius: 10,
+      background: expanded ? tierBg : 'rgba(255,255,255,0.03)',
+      transition: 'all 0.15s',
+      overflow: 'hidden',
+    }}>
+      {/* Card header — always visible */}
+      <div
+        onClick={onExpand}
+        style={{ padding: '14px 16px', cursor: 'pointer', userSelect: 'none' }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+          <span style={{ fontSize: 16, fontWeight: 700, color: '#fff' }}>#{rank} {pick.symbol}</span>
+          <span style={{
+            fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4,
+            background: tierBg, color: tierColor, border: `1px solid ${tierColor}`,
+          }}>
+            TIER {pick.tier}
+          </span>
+          <span style={{ marginLeft: 'auto', color: 'var(--muted)', fontSize: 13 }}>
+            {expanded ? '▲' : '▼ Trade Plan'}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
+          <div>
+            <span style={{ fontSize: 17, fontWeight: 700, color: '#fff' }}>${fmt(pick.price)}</span>
+            <span style={{ fontSize: 11, color: 'var(--muted)', marginLeft: 4 }}>last</span>
+          </div>
+          <div>
+            <span style={{ fontSize: 17, fontWeight: 700, color: 'var(--yellow)' }}>${fmt(pick.atr)}</span>
+            <span style={{ fontSize: 11, color: 'var(--muted)', marginLeft: 4 }}>ATR</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 120 }}>
+            <span style={{ fontSize: 11, color: 'var(--muted)' }}>RVOL</span>
+            <div style={{ flex: 1, height: 4, background: 'rgba(255,255,255,0.08)', borderRadius: 2 }}>
+              <div style={{
+                width: `${Math.min((pick.rvol / 3) * 100, 100)}%`, height: '100%', borderRadius: 2,
+                background: pick.rvol >= 2 ? 'var(--green)' : pick.rvol >= 1 ? 'var(--yellow)' : 'var(--muted)',
+              }} />
+            </div>
+            <span style={{ fontSize: 12, fontWeight: 600, minWidth: 30, color: pick.rvol >= 2 ? 'var(--green)' : 'var(--yellow)' }}>
+              {fmt(pick.rvol, 1)}x
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Expanded trade plan */}
+      {expanded && (
+        <div style={{ padding: '0 16px 16px' }}>
+          <TradePlan plan={plan} loading={planLoading} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ── Main Component ─────────────────────────────────────────────────────────
+
+export default function DailyPicks() {
+  const [data, setData]           = useState(null)
+  const [loading, setLoading]     = useState(false)
+  const [error, setError]         = useState(null)
+  const [maxPrice, setMaxPrice]   = useState(150)
+  const [maxPicks, setMaxPicks]   = useState(5)
+  const [lastFetch, setLastFetch] = useState(null)
+  const [copied, setCopied]       = useState(false)
+
+  // Plans: symbol → plan object
+  const [plans, setPlans]           = useState({})
+  const [plansLoading, setPlansLoading] = useState(false)
+  const [expandedSym, setExpandedSym]   = useState(null)
+
+  const fetchPicks = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const r = await window.fetch(`/picks/daily?max_price=${maxPrice}&max_picks=${maxPicks}`)
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      const d = await r.json()
+      setData(d)
+      setLastFetch(new Date())
+      // Automatically fetch plans for all picks
+      fetchPlans(d.picks.map(p => p.symbol))
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setLoading(false)
+    }
+  }, [maxPrice, maxPicks])
+
+  async function fetchPlans(symbols) {
+    if (!symbols.length) return
+    setPlansLoading(true)
+    try {
+      const r = await window.fetch(`/picks/plan?symbols=${symbols.join(',')}`)
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      const d = await r.json()
+      const map = {}
+      for (const p of d.plans) map[p.symbol] = p
+      setPlans(map)
+    } catch (e) {
+      console.error('Plan fetch failed:', e)
+    } finally {
+      setPlansLoading(false)
+    }
+  }
+
+  useEffect(() => { fetchPicks() }, [fetchPicks])
+
+  function toggleExpand(sym) {
+    setExpandedSym(prev => prev === sym ? null : sym)
+  }
+
+  function copySymbols() {
+    const syms = (data?.picks || []).map(p => p.symbol).join(' ')
+    navigator.clipboard.writeText(syms).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    })
+  }
+
+  return (
+    <div style={{ maxWidth: 860, margin: '0 auto', padding: '24px 16px' }}>
+
+      {/* Header */}
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <div style={{ fontSize: 22, fontWeight: 700, color: '#fff' }}>Daily Pick</div>
+          <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 4 }}>
+            Best stocks for today · tap any card to see the full entry plan
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+            <span style={{ color: 'var(--muted)' }}>Max $</span>
+            <input
+              type="number" value={maxPrice} min={10} max={1000} step={10}
+              onChange={e => setMaxPrice(Number(e.target.value))}
+              style={{ width: 64, textAlign: 'center' }}
+            />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+            <span style={{ color: 'var(--muted)' }}>Top</span>
+            <select value={maxPicks} onChange={e => setMaxPicks(Number(e.target.value))}
+              style={{ padding: '4px 8px', borderRadius: 6, background: 'var(--surface)', color: '#fff', border: '1px solid rgba(255,255,255,0.15)' }}>
+              {[3,4,5,6,7].map(n => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </div>
+          <button onClick={fetchPicks} disabled={loading} className="ap-btn" style={{ padding: '6px 14px', fontSize: 13 }}>
+            {loading ? '…' : '↻ Refresh'}
+          </button>
+          {lastFetch && (
+            <span style={{ fontSize: 11, color: 'var(--muted)' }}>
+              {lastFetch.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <div style={{ padding: 12, background: 'rgba(255,80,80,0.1)', border: '1px solid var(--red)', borderRadius: 8, color: 'var(--red)', marginBottom: 16 }}>
+          {error}
+        </div>
+      )}
+
+      {/* Tier legend */}
+      <div style={{ display: 'flex', gap: 14, marginBottom: 14, flexWrap: 'wrap', alignItems: 'center' }}>
+        {Object.entries(TIER_COLOR).map(([t, c]) => (
+          <div key={t} style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+            <div style={{ width: 8, height: 8, borderRadius: '50%', background: c }} />
+            <span style={{ color: 'var(--muted)' }}>
+              <strong style={{ color: c }}>Tier {t}</strong> — {({S:'Every day',A:'Strong setup',B:'Catalyst',C:'Earnings'})[t]}
+            </span>
+          </div>
+        ))}
+        {data && (
+          <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--muted)' }}>
+            {data.excluded_count} excluded above ${maxPrice}
+          </span>
+        )}
+      </div>
+
+      {loading && !data && (
+        <div style={{ textAlign: 'center', color: 'var(--muted)', padding: 40 }}>Ranking stocks…</div>
+      )}
+
+      {/* Pick cards — stacked, each expands to show trade plan */}
+      {data && (
+        <>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
+            {data.picks.map((pick, i) => (
+              <PickCard
+                key={pick.symbol}
+                pick={pick}
+                rank={i + 1}
+                plan={plans[pick.symbol]}
+                planLoading={plansLoading && !plans[pick.symbol]}
+                expanded={expandedSym === pick.symbol}
+                onExpand={() => toggleExpand(pick.symbol)}
+              />
+            ))}
+          </div>
+
+          {/* Copy bar */}
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap',
+            padding: '12px 16px', background: 'rgba(255,255,255,0.04)',
+            border: '1px solid rgba(255,255,255,0.1)', borderRadius: 10,
+          }}>
+            <div style={{ flex: 1, fontSize: 13 }}>
+              <span style={{ color: 'var(--muted)' }}>Today: </span>
+              {data.picks.map(p => {
+                const c = TIER_COLOR[p.tier] || '#fff'
+                return <span key={p.symbol} style={{ marginRight: 10, fontWeight: 700, color: c }}>{p.symbol}</span>
+              })}
+            </div>
+            <button onClick={copySymbols} className="ap-btn" style={{ fontSize: 13, padding: '7px 14px' }}>
+              {copied ? '✓ Copied!' : '📋 Copy to AutoPilot'}
+            </button>
+          </div>
+
+          {/* Excluded */}
+          {data.excluded.length > 0 && (
+            <details style={{ marginTop: 16 }}>
+              <summary style={{ cursor: 'pointer', color: 'var(--muted)', fontSize: 13 }}>
+                {data.excluded.length} stocks excluded
+              </summary>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                {data.excluded.map(e => (
+                  <div key={e.symbol} style={{
+                    fontSize: 12, padding: '3px 8px', borderRadius: 5,
+                    background: 'rgba(255,255,255,0.05)', color: 'var(--muted)',
+                  }}>
+                    <strong style={{ color: 'rgba(255,255,255,0.4)' }}>{e.symbol}</strong>
+                    <span style={{ marginLeft: 4 }}>{e.reason}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+        </>
+      )}
+    </div>
+  )
+}

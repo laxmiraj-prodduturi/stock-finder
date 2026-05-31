@@ -1,0 +1,254 @@
+import { useState, useEffect, useRef } from 'react'
+import ScanForm from './components/ScanForm'
+import ResultsPanel from './components/ResultsPanel'
+import WatchlistPanel from './components/WatchlistPanel'
+import Portfolio from './components/Portfolio'
+import Screener from './components/Screener'
+import WatchlistScreener from './components/WatchlistScreener'
+import Orders from './components/Orders'
+import AutoPilot from './components/AutoPilot'
+import DailyPicks from './components/DailyPicks'
+import Nav from './components/Nav'
+import { useWatchlist } from './hooks/useWatchlist'
+import { usePortfolio } from './hooks/usePortfolio'
+
+const DEFAULT_SETTINGS = {
+  mode: 'intraday',
+  include_news: true,
+  max_top_picks: 3,
+  gates: { min_rvol: 1.5, min_atr: 0.5, min_volume: 500000, min_price: 5.0 },
+}
+
+function loadAgentMode() {
+  try { return localStorage.getItem('agent-mode') === 'true' } catch { return false }
+}
+
+function AgentToggle({ active, onChange }) {
+  return (
+    <div className="agent-global-wrap" title={active ? 'AI Agent ON — all scans use Claude Haiku' : 'Rules mode — fast, free, no API needed'}>
+      <button
+        className={`agent-global-btn ${!active ? 'agent-global-btn--active' : ''}`}
+        onClick={() => onChange(false)}
+      >
+        Rules
+      </button>
+      <button
+        className={`agent-global-btn agent-global-btn--ai ${active ? 'agent-global-btn--ai-active' : ''}`}
+        onClick={() => onChange(true)}
+      >
+        ✦ AI Agent
+      </button>
+    </div>
+  )
+}
+
+export default function App() {
+  const [activePage, setActivePage]   = useState('autopilot')
+  const [tickerInput, setTickerInput] = useState('AAPL TSLA NVDA')
+  const [lastSettings, setLastSettings] = useState(DEFAULT_SETTINGS)
+  const [result, setResult]           = useState(null)
+  const [loading, setLoading]         = useState(false)
+  const [error, setError]             = useState(null)
+  const [agentMode, setAgentMode]     = useState(loadAgentMode)
+  const [monitor, setMonitor]         = useState({ active: false, lastUpdate: null, tickers: [], error: null })
+  const streamRef = useRef(null)
+  const watchlist = useWatchlist()
+  const portfolio = usePortfolio()
+
+  // Persist agent mode across sessions
+  useEffect(() => {
+    try { localStorage.setItem('agent-mode', agentMode) } catch { /* ignore */ }
+  }, [agentMode])
+
+  async function runScan(payload) {
+    setLoading(true)
+    setError(null)
+    setResult(null)
+    try {
+      const res = await fetch('/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
+      setResult(data)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function stopMonitor() {
+    streamRef.current?.close()
+    streamRef.current = null
+    setMonitor(prev => ({ ...prev, active: false }))
+  }
+
+  function buildStreamUrl(payload) {
+    const params = new URLSearchParams()
+    params.set('tickers', payload.tickers.join(','))
+    params.set('mode', payload.mode)
+    params.set('interval_seconds', '120')
+    params.set('max_top_picks', String(payload.max_top_picks ?? 3))
+    params.set('output_limit', String(payload.output_limit ?? 10))
+    params.set('include_news', String(payload.include_news ?? true))
+    if (payload.gates) {
+      params.set('min_rvol', String(payload.gates.min_rvol))
+      params.set('min_atr', String(payload.gates.min_atr))
+      params.set('min_volume', String(payload.gates.min_volume))
+      params.set('min_price', String(payload.gates.min_price))
+    }
+    return `/scan/stream?${params.toString()}`
+  }
+
+  function startMonitor(payload) {
+    stopMonitor()
+    setError(null)
+    setResult(null)
+    setActivePage('scanner')
+
+    const source = new EventSource(buildStreamUrl(payload))
+    streamRef.current = source
+    setMonitor({ active: true, lastUpdate: null, tickers: payload.tickers, error: null })
+
+    source.addEventListener('status', event => {
+      const data = JSON.parse(event.data)
+      setMonitor(prev => ({ ...prev, active: true, tickers: data.tickers ?? prev.tickers, error: null }))
+    })
+
+    source.addEventListener('scan', event => {
+      const data = JSON.parse(event.data)
+      setResult(data)
+      setMonitor(prev => ({
+        ...prev,
+        active: true,
+        lastUpdate: data.stream?.completed_at || data.timestamp || new Date().toISOString(),
+        error: null,
+      }))
+    })
+
+    source.addEventListener('error', event => {
+      let detail = 'SSE scan stream disconnected'
+      try {
+        if (event.data) detail = JSON.parse(event.data).detail || detail
+      } catch { /* keep fallback */ }
+      setMonitor(prev => ({ ...prev, error: detail }))
+    })
+  }
+
+  useEffect(() => {
+    return () => streamRef.current?.close()
+  }, [])
+
+  // Agent mode is suppressed for sell and trend scans (agent prompt is intraday buy-only)
+  function effectiveAgent(mode) {
+    return agentMode && mode !== 'sell_short' && mode !== 'exit_long' && mode !== 'trend_buy'
+  }
+
+  function handleScan(formData) {
+    const { tickers, ...settings } = formData
+    setLastSettings(settings)
+    stopMonitor()
+    return runScan({ ...formData, agent: effectiveAgent(formData.mode) })
+  }
+
+  function handleMonitor(formData) {
+    const { tickers, ...settings } = formData
+    setTickerInput(tickers.join(' '))
+    setLastSettings(settings)
+    startMonitor({ ...formData, agent: false })
+  }
+
+  function handleScanAll(tickers) {
+    setTickerInput(tickers.join(' '))
+    setActivePage('scanner')
+    stopMonitor()
+    runScan({ tickers, ...lastSettings, agent: effectiveAgent(lastSettings.mode) })
+  }
+
+  function scanSelected(tickers) {
+    setTickerInput(tickers.join(' '))
+    setActivePage('scanner')
+    stopMonitor()
+    runScan({ tickers, ...lastSettings, agent: effectiveAgent(lastSettings.mode) })
+  }
+
+  return (
+    <div className="app">
+      <header className="app-header">
+        <div className="app-title-row">
+          <h1>Stock Finder</h1>
+          <span className="app-subtitle">Day trading opportunity scanner</span>
+        </div>
+        <div className="header-right">
+          <AgentToggle active={agentMode} onChange={setAgentMode} />
+          <Nav activePage={activePage} onNavigate={setActivePage} />
+        </div>
+      </header>
+
+      <div className="app-layout">
+        <WatchlistPanel
+          watchlist={watchlist}
+          onScanAll={handleScanAll}
+          portfolioSymbols={portfolio.symbols}
+        />
+
+        <main className="app-main">
+          {activePage === 'autopilot' && (
+            <AutoPilot />
+          )}
+          {activePage === 'picks' && (
+            <DailyPicks />
+          )}
+          {activePage === 'portfolio' && (
+            <Portfolio watchlist={watchlist} onScanAll={handleScanAll} portfolio={portfolio} />
+          )}
+          {activePage === 'watchlist' && (
+            <WatchlistScreener watchlist={watchlist} onScanSelected={scanSelected} />
+          )}
+          {activePage === 'screener' && (
+            <Screener
+              watchlist={watchlist}
+              onScanSelected={scanSelected}
+              portfolioSymbols={portfolio.symbols}
+            />
+          )}
+          {activePage === 'orders' && (
+            <Orders />
+          )}
+          {activePage === 'scanner' && (
+            <>
+              <ScanForm
+                tickerInput={tickerInput}
+                onTickerInputChange={setTickerInput}
+                onScan={handleScan}
+                onMonitor={handleMonitor}
+                loading={loading}
+                monitoring={monitor.active}
+                onStopMonitor={stopMonitor}
+                agentMode={agentMode}
+                portfolioStocks={portfolio.stocks}
+              />
+              {monitor.active && (
+                <div className="monitor-banner">
+                  <span>
+                    SSE monitor running every 2 min for <strong>{monitor.tickers.join(' ')}</strong>
+                  </span>
+                  <span>
+                    Last update: {monitor.lastUpdate ? new Date(monitor.lastUpdate).toLocaleTimeString() : 'waiting…'}
+                  </span>
+                  {monitor.error && <span className="monitor-error">{monitor.error}</span>}
+                  <button type="button" onClick={stopMonitor}>Stop</button>
+                </div>
+              )}
+              {error && <div className="error-banner">Error: {error}</div>}
+              {result && <ResultsPanel result={result} watchlist={watchlist} />}
+            </>
+          )}
+        </main>
+      </div>
+    </div>
+  )
+}
