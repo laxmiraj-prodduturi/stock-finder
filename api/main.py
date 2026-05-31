@@ -18,10 +18,12 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+
+from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
 from api.autotrader import AutoTrader
 from api.paper_broker import PaperBroker
@@ -86,9 +88,58 @@ app = FastAPI(title="Stock Finder API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["*"],
 )
+
+# ── Auth routes skipped by middleware ─────────────────────────────────────────
+_PUBLIC_PATHS = {"/health", "/auth/login", "/auth/logout", "/auth/me"}
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    if request.url.path in _PUBLIC_PATHS:
+        return await call_next(request)
+    token = request.cookies.get("session_token")
+    if not token or not decode_token(token):
+        return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
+    return await call_next(request)
+
+
+# ── Auth endpoints ─────────────────────────────────────────────────────────────
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/auth/login")
+async def auth_login(body: LoginRequest, response: Response):
+    if body.username != AUTH_USERNAME or not verify_password(body.password):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    token = create_token(body.username)
+    response.set_cookie(
+        key="session_token",
+        value=token,
+        httponly=True,
+        samesite="strict",
+        max_age=86400,
+    )
+    return {"status": "ok", "username": body.username}
+
+
+@app.post("/auth/logout")
+async def auth_logout(response: Response):
+    response.delete_cookie("session_token")
+    return {"status": "ok"}
+
+
+@app.get("/auth/me")
+async def auth_me(request: Request):
+    token = request.cookies.get("session_token")
+    user = decode_token(token) if token else None
+    if not user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return {"username": user}
 
 
 class GateRequest(BaseModel):

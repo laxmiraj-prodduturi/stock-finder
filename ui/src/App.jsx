@@ -9,8 +9,10 @@ import Orders from './components/Orders'
 import AutoPilot from './components/AutoPilot'
 import DailyPicks from './components/DailyPicks'
 import Nav from './components/Nav'
+import Login from './components/Login'
 import { useWatchlist } from './hooks/useWatchlist'
 import { usePortfolio } from './hooks/usePortfolio'
+import { useAuth } from './hooks/useAuth'
 
 const DEFAULT_SETTINGS = {
   mode: 'intraday',
@@ -43,6 +45,7 @@ function AgentToggle({ active, onChange }) {
 }
 
 export default function App() {
+  const { user, loading: authLoading, error: authError, login, logout } = useAuth()
   const [activePage, setActivePage]   = useState('autopilot')
   const [tickerInput, setTickerInput] = useState('AAPL TSLA NVDA')
   const [lastSettings, setLastSettings] = useState(DEFAULT_SETTINGS)
@@ -175,6 +178,9 @@ export default function App() {
     runScan({ tickers, ...lastSettings, agent: effectiveAgent(lastSettings.mode) })
   }
 
+  if (authLoading) return null
+  if (!user) return <Login onLogin={login} error={authError} />
+
   return (
     <div className="app">
       <header className="app-header">
@@ -185,6 +191,7 @@ export default function App() {
         <div className="header-right">
           <AgentToggle active={agentMode} onChange={setAgentMode} />
           <Nav activePage={activePage} onNavigate={setActivePage} />
+          <button className="logout-btn" onClick={logout} title={user}>Sign out</button>
         </div>
       </header>
 

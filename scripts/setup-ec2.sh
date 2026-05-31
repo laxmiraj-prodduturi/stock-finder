@@ -140,9 +140,8 @@ server {
     root /opt/stockfinder/ui/dist;
     index index.html;
 
-    # API proxy — all /api/* -> FastAPI
-    location /api/ {
-        rewrite ^/api/(.*)$ /$1 break;
+    # API proxy — match all backend route prefixes
+    location ~ ^/(scan|screener|health|db|orders|portfolio|risk|auto|paper|picks|auth) {
         proxy_pass         http://127.0.0.1:8000;
         proxy_http_version 1.1;
         proxy_set_header   Host $host;
