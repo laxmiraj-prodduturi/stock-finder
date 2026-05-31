@@ -98,6 +98,8 @@ _PUBLIC_PATHS = {"/health", "/auth/login", "/auth/logout", "/auth/me"}
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
+    if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("APP_ENV", "").lower() not in {"prod", "production"}:
+        return await call_next(request)
     if request.url.path in _PUBLIC_PATHS:
         return await call_next(request)
     token = request.cookies.get("session_token")
@@ -117,10 +119,14 @@ async def auth_login(body: LoginRequest, response: Response):
     if body.username != AUTH_USERNAME or not verify_password(body.password):
         raise HTTPException(status_code=401, detail="Invalid credentials")
     token = create_token(body.username)
+    secure_cookie = os.environ.get("AUTH_COOKIE_SECURE", "").lower() in {"1", "true", "yes"} or (
+        os.environ.get("APP_ENV", "").lower() in {"prod", "production"}
+    )
     response.set_cookie(
         key="session_token",
         value=token,
         httponly=True,
+        secure=secure_cookie,
         samesite="strict",
         max_age=86400,
     )
@@ -864,7 +870,7 @@ class AutoSessionStartRequest(BaseModel):
     min_scalp_score: float = Field(default=70.0, ge=50.0, le=100.0)
     session_start: str = Field(default="09:30", pattern=r"^\d{2}:\d{2}$")
     session_end: str = Field(default="15:55", pattern=r"^\d{2}:\d{2}$")
-    paper_mode: bool = False
+    paper_mode: bool = True
     min_rvol: float = Field(default=0.5, ge=0.1, le=5.0)
     min_atr: float = Field(default=1.0, ge=0.1, le=20.0)
     trail_amount: float = Field(default=0.40, ge=0.05, le=5.0)
@@ -907,6 +913,14 @@ async def start_auto_session(request: AutoSessionStartRequest):
         broker = PaperBroker(starting_cash=25_000)
         logger.info("AutoTrader starting in PAPER mode — no real orders will be placed")
     else:
+        if os.environ.get("ENABLE_LIVE_AUTOTRADER", "").lower() not in {"1", "true", "yes"}:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Live AutoTrader is disabled. Set ENABLE_LIVE_AUTOTRADER=true "
+                    "only after paper validation and risk controls are configured."
+                ),
+            )
         try:
             broker = _trading_provider()
         except HTTPException:

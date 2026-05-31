@@ -5,13 +5,22 @@ Uses the bcrypt library directly (passlib not required).
 from __future__ import annotations
 
 import os
+import logging
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
 from fastapi import Cookie, HTTPException
 from jose import JWTError, jwt
 
-_SECRET       = os.environ.get("AUTH_SECRET", "change-me")
+logger = logging.getLogger(__name__)
+
+_ENV          = os.environ.get("APP_ENV", os.environ.get("ENV", "development")).lower()
+_SECRET       = os.environ.get("AUTH_SECRET", "").strip()
+if not _SECRET or _SECRET == "change-me":
+    if _ENV in {"prod", "production"}:
+        raise RuntimeError("AUTH_SECRET must be set to a strong unique value in production.")
+    _SECRET = "dev-only-auth-secret-change-me"
+    logger.warning("Using development AUTH_SECRET. Set AUTH_SECRET before deploying.")
 _ALGORITHM    = "HS256"
 _EXPIRE_HOURS = int(os.environ.get("AUTH_TOKEN_HOURS", "24"))
 

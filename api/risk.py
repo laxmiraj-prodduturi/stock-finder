@@ -152,12 +152,16 @@ def validate_order(
 
     bid = _safe_float((quote or {}).get("bid"))
     ask = _safe_float((quote or {}).get("ask"))
+    if bid is None or ask is None or bid <= 0 or ask <= 0:
+        reasons.append("Valid bid/ask quote is required for risk validation")
     spread = ask - bid if ask is not None and bid is not None else None
     if spread is not None and spread > cfg.max_spread:
         reasons.append(f"Spread {spread:.3f} exceeds max spread {cfg.max_spread:.3f}")
 
     volume = _safe_float((quote or {}).get("volume"))
-    if volume is not None and volume < cfg.min_volume:
+    if volume is None or volume <= 0:
+        reasons.append("Valid volume is required for risk validation")
+    elif volume < cfg.min_volume:
         reasons.append(f"Volume {volume:g} is below minimum volume {cfg.min_volume:g}")
 
     return {

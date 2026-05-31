@@ -20,6 +20,7 @@ import logging
 import os
 import json
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, List, Type
 
 from sqlalchemy import Boolean, Column, DateTime, Integer, Numeric, String, Text, create_engine, select
@@ -609,8 +610,15 @@ def paper_trade_close(
         return _paper_trade_row(row)
 
 
-def paper_trade_close_all_open(session_key: str, exit_type: str = "eod_flat") -> int:
-    """Mark all still-open paper trades in a session as closed (EOD / manual stop)."""
+def paper_trade_close_all_open(
+    session_key: str,
+    exit_type: str = "eod_flat",
+    exit_prices: dict[str, str | float | Decimal] | None = None,
+) -> int:
+    """Close still-open paper trades when exit prices are available.
+
+    Trades without an exit price are marked unpriced instead of assigning fake zero P&L.
+    """
     with Session(engine) as s:
         rows = s.execute(
             select(PaperTrade)
@@ -619,9 +627,21 @@ def paper_trade_close_all_open(session_key: str, exit_type: str = "eod_flat") ->
         ).scalars().all()
         now = datetime.utcnow()
         for row in rows:
+            raw_exit = (exit_prices or {}).get(row.symbol)
             row.exit_type = exit_type
-            row.status    = "closed"
             row.exit_time = now
+            if raw_exit is None:
+                row.status = "unpriced_closed"
+                continue
+
+            exit_price = Decimal(str(raw_exit))
+            entry_price = Decimal(str(row.entry_price or 0))
+            qty = Decimal(str(row.quantity))
+            is_long = row.side == "buy"
+            pnl = ((exit_price - entry_price) if is_long else (entry_price - exit_price)) * qty
+            row.exit_price = exit_price
+            row.realized_pnl = pnl.quantize(Decimal("0.01"))
+            row.status = "closed"
         s.commit()
         return len(rows)
 

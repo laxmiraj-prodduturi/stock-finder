@@ -68,6 +68,21 @@ class PaperBroker:
         self, *, symbol: str, side: str, quantity: int,
         price, duration: str = "day", preview: bool = False, tag=None,
     ) -> dict:
+        if preview:
+            return {
+                "order": {
+                    "id": None,
+                    "status": "preview",
+                    "symbol": symbol.upper(),
+                    "side": side,
+                    "quantity": quantity,
+                    "type": "limit",
+                    "price": float(_d(price)),
+                    "duration": duration,
+                    "tag": tag,
+                }
+            }
+
         oid = self._new_id()
         with self._lock:
             self._orders[oid] = {
@@ -160,10 +175,7 @@ class PaperBroker:
         with self._lock:
             cash = float(self._cash)
             realized = float(self._realized_pnl)
-            mkt_value = sum(
-                float(p["quantity"]) * float(p["avg_price"])
-                for p in self._positions.values()
-            )
+            mkt_value = sum(float(p["quantity"]) * float(p["avg_price"]) for p in self._positions.values())
         return {
             "balances": {
                 "total_cash":       cash,
@@ -277,39 +289,18 @@ class PaperBroker:
                 "symbol": symbol, "quantity": 0, "avg_price": Decimal("0"),
             })
 
-            if side in _BUY_SIDES:
-                old_qty  = pos["quantity"]
-                old_cost = old_qty * pos["avg_price"]
-                new_qty  = old_qty + quantity
-                new_cost = old_cost + (quantity * fill_price)
-                pos["avg_price"] = new_cost / new_qty if new_qty else Decimal("0")
-                pos["quantity"]  = new_qty
-                self._cash      -= quantity * fill_price
-                self._positions[symbol] = pos
+            realized = self._apply_fill_to_position(pos, side, quantity, fill_price)
+            if pos["quantity"] == 0:
+                self._positions.pop(symbol, None)
             else:
-                old_qty = pos["quantity"]
-                if old_qty == 0:
-                    # Phantom sell — no tracked position to close.
-                    # This happens when an exit order fires after the position was
-                    # already closed by a trailing stop. Skip P&L to avoid fabricated gains.
-                    logger.warning(
-                        "PAPER phantom sell for %s — no tracked position, skipping P&L",
-                        symbol,
-                    )
-                else:
-                    realized = quantity * (fill_price - pos["avg_price"])
-                    pos["quantity"] = old_qty - quantity
-                    self._realized_pnl += realized
-                    self._cash         += quantity * fill_price
-                    # Track win/loss for any completed exit (trailing stop, OCO, or flat)
-                    if realized > 0:
-                        self._wins += 1
-                    elif realized < 0:
-                        self._losses += 1
-                    if pos["quantity"] == 0:
-                        self._positions.pop(symbol, None)
-                    else:
-                        self._positions[symbol] = pos
+                self._positions[symbol] = pos
+
+            if realized is not None:
+                self._realized_pnl += realized
+                if realized > 0:
+                    self._wins += 1
+                elif realized < 0:
+                    self._losses += 1
 
             # Cancel the other leg of any OCO pair
             for sibling_id in order.get("oco_siblings", []):
@@ -328,6 +319,89 @@ class PaperBroker:
                 self._on_fill(dict(order), fill_price)
             except Exception:
                 logger.exception("PaperBroker on_fill callback failed")
+
+    def _apply_fill_to_position(
+        self,
+        pos: dict,
+        side: str,
+        quantity: int,
+        fill_price: Decimal,
+    ) -> Optional[Decimal]:
+        """Apply a fill to signed paper inventory and return realized P&L, if any."""
+        remaining = Decimal(str(quantity))
+        realized = Decimal("0")
+        closed_any = False
+
+        def close_long(qty: Decimal) -> None:
+            nonlocal realized, closed_any
+            realized += qty * (fill_price - pos["avg_price"])
+            pos["quantity"] -= int(qty)
+            self._cash += qty * fill_price
+            closed_any = True
+
+        def close_short(qty: Decimal) -> None:
+            nonlocal realized, closed_any
+            realized += qty * (pos["avg_price"] - fill_price)
+            pos["quantity"] += int(qty)
+            self._cash -= qty * fill_price
+            closed_any = True
+
+        def open_long(qty: Decimal) -> None:
+            old_qty = Decimal(str(max(pos["quantity"], 0)))
+            old_cost = old_qty * pos["avg_price"]
+            new_qty = old_qty + qty
+            pos["avg_price"] = (old_cost + qty * fill_price) / new_qty if new_qty else Decimal("0")
+            pos["quantity"] += int(qty)
+            self._cash -= qty * fill_price
+
+        def open_short(qty: Decimal) -> None:
+            old_qty = Decimal(str(abs(min(pos["quantity"], 0))))
+            old_cost = old_qty * pos["avg_price"]
+            new_qty = old_qty + qty
+            pos["avg_price"] = (old_cost + qty * fill_price) / new_qty if new_qty else Decimal("0")
+            pos["quantity"] -= int(qty)
+            self._cash += qty * fill_price
+
+        if side == "buy":
+            if pos["quantity"] < 0:
+                qty = min(remaining, Decimal(str(abs(pos["quantity"]))))
+                close_short(qty)
+                remaining -= qty
+                if pos["quantity"] == 0:
+                    pos["avg_price"] = Decimal("0")
+            if remaining > 0:
+                open_long(remaining)
+        elif side == "buy_to_cover":
+            if pos["quantity"] < 0:
+                qty = min(remaining, Decimal(str(abs(pos["quantity"]))))
+                close_short(qty)
+                remaining -= qty
+                if pos["quantity"] == 0:
+                    pos["avg_price"] = Decimal("0")
+            if remaining > 0:
+                logger.warning("PAPER over-cover for %s — ignoring excess quantity %s", pos["symbol"], remaining)
+        elif side == "sell":
+            if pos["quantity"] > 0:
+                qty = min(remaining, Decimal(str(pos["quantity"])))
+                close_long(qty)
+                remaining -= qty
+                if pos["quantity"] == 0:
+                    pos["avg_price"] = Decimal("0")
+            if remaining > 0:
+                logger.warning("PAPER phantom sell for %s — ignoring excess quantity %s", pos["symbol"], remaining)
+        elif side == "sell_short":
+            if pos["quantity"] > 0:
+                qty = min(remaining, Decimal(str(pos["quantity"])))
+                close_long(qty)
+                remaining -= qty
+                if pos["quantity"] == 0:
+                    pos["avg_price"] = Decimal("0")
+            if remaining > 0:
+                open_short(remaining)
+        else:
+            logger.warning("PAPER unsupported side %s for %s", side, pos["symbol"])
+
+        return realized if closed_any else None
 
     # ── Stats ─────────────────────────────────────────────────────────────────
 

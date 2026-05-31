@@ -1,16 +1,16 @@
 """
 AutoTrader — fully automated intraday scalp trading engine.
 
-Fixed rules per trade (configurable via env vars):
-  AUTO_PROFIT_TARGET  default $0.10 per share
-  AUTO_STOP_LOSS      default $0.50 per share
+Fixed entry risk per trade (configurable via env vars/API):
+  AUTO_STOP_LOSS      default $0.50 per share initial stop
+  trail_amount        default $0.40 per share trailing stop
 
 Trade flow:
   1. Signal loop (every scan_interval seconds, within session window):
        scan configured symbols → qualify scalp candidates → validate risk
        → place entry limit order
   2. Position monitor (every monitor_interval seconds):
-       detect filled entries → place OCO exit (profit limit + stop)
+       detect filled entries → manage a trailing stop exit
        cancel stale unfilled entries (entry_timeout_seconds)
   3. EOD flat (at session_end ET):
        cancel all open orders → market-close all positions
@@ -190,7 +190,7 @@ class AutoTrader:
         trail_amount: Decimal = Decimal("0.40"),
         quantity: int = 100,
         entry_timeout_seconds: int = 120,
-        paper_mode: bool = False,
+        paper_mode: bool = True,
         min_rvol: float = 0.5,
         min_atr: float = 1.0,
         lunch_pause: bool = False,
@@ -285,7 +285,6 @@ class AutoTrader:
         if flatten:
             await asyncio.to_thread(self._flatten_all_sync, "manual_stop")
         if self._paper_mode and self._session_key:
-            paper_trade_close_all_open(self._session_key, exit_type="manual_stop")
             paper_session_close(self._session_key)
         journal_add(
             event_type="auto_session",
@@ -1007,6 +1006,12 @@ class AutoTrader:
                     reasons=[str(exc)],
                     payload={"reason": reason},
                 )
+
+        if self._paper_mode and hasattr(self._broker, "tick"):
+            try:
+                self._broker.tick(self._market)
+            except Exception:
+                logger.exception("AutoTrader: paper flatten fill simulation failed")
 
         # Mark all active DB positions as closed
         for pos in auto_position_list(status="active"):
