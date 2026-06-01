@@ -206,6 +206,39 @@ function TradePlan({ plan, loading }) {
   )
 }
 
+// ── News Strip ─────────────────────────────────────────────────────────────
+
+function NewsStrip({ news }) {
+  if (!news || news.length === 0) return null
+  return (
+    <div style={{ marginTop: 10, borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 8 }}>
+      {news.map((item, i) => (
+        <a
+          key={i}
+          href={item.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={e => e.stopPropagation()}
+          style={{
+            display: 'block',
+            fontSize: 11,
+            color: 'rgba(255,255,255,0.55)',
+            textDecoration: 'none',
+            marginBottom: 4,
+            lineHeight: 1.4,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <span style={{ color: 'rgba(110,198,255,0.7)', marginRight: 5 }}>›</span>
+          {item.title}
+        </a>
+      ))}
+    </div>
+  )
+}
+
 // ── Pick Card ──────────────────────────────────────────────────────────────
 
 function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
@@ -260,6 +293,8 @@ function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
             </span>
           </div>
         </div>
+
+        <NewsStrip news={pick.news} />
       </div>
 
       {/* Expanded trade plan */}

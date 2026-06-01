@@ -1141,6 +1141,9 @@ def get_daily_picks(
     results.sort(key=lambda x: x["score"], reverse=True)
     picks = results[:max_picks]
 
+    # Enrich each pick with recent news headlines via Tavily
+    _enrich_picks_with_news(picks)
+
     return {
         "picks":          picks,
         "pick_count":     len(picks),
@@ -1149,6 +1152,53 @@ def get_daily_picks(
         "max_price":      max_price,
         "timestamp":      datetime.now(timezone.utc).isoformat(),
     }
+
+
+def _fetch_news_for_symbol(symbol: str) -> list[dict]:
+    """Fetch up to 3 recent news headlines for a symbol via Tavily REST API."""
+    api_key = os.environ.get("TAVILY_API_KEY", "")
+    if not api_key:
+        return []
+    try:
+        resp = requests.post(
+            "https://api.tavily.com/search",
+            json={
+                "api_key": api_key,
+                "query": f"{symbol} stock news today",
+                "search_depth": "basic",
+                "max_results": 3,
+                "include_answer": False,
+            },
+            timeout=8,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return [
+            {
+                "title":     r.get("title", ""),
+                "url":       r.get("url", ""),
+                "published": r.get("published_date", ""),
+                "snippet":   r.get("content", "")[:200],
+            }
+            for r in data.get("results", [])
+        ]
+    except Exception:
+        logger.warning("Tavily news fetch failed for %s", symbol)
+        return []
+
+
+def _enrich_picks_with_news(picks: list[dict]) -> None:
+    """Fetch news for all picks in parallel and attach to each pick in-place."""
+    if not picks:
+        return
+    with ThreadPoolExecutor(max_workers=len(picks)) as ex:
+        futures = {ex.submit(_fetch_news_for_symbol, p["symbol"]): p for p in picks}
+        for future in as_completed(futures):
+            pick = futures[future]
+            try:
+                pick["news"] = future.result()
+            except Exception:
+                pick["news"] = []
 
 
 @app.get("/picks/plan")
