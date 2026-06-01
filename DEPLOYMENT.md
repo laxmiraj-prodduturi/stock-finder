@@ -8,9 +8,10 @@
 | Region | `us-east-1` (us-east-1d) |
 | Type | `t3.small` (2 vCPU, 2 GB RAM) |
 | OS | Amazon Linux 2023 |
-| Public IP | `98.94.81.13` |
+| Elastic IP | `34.202.172.8` (permanent) |
+| Elastic IP Allocation | `eipalloc-0c7cbd4ebd5d23489` |
 | SSH Key | `~/.ssh/stockfinder-key.pem` |
-| App URL | http://98.94.81.13/ |
+| App URL | http://34.202.172.8/ |
 
 ## Volumes
 
@@ -25,10 +26,10 @@ Managed by **AWS EventBridge Scheduler** — no Lambda required.
 
 | Schedule | Time | Cron | Timezone |
 |---|---|---|---|
-| `stockfinder-start` | 6:00 AM | `cron(0 6 * * ? *)` | America/New_York |
-| `stockfinder-stop` | 6:00 PM | `cron(0 18 * * ? *)` | America/New_York |
+| `stockfinder-start` | 6:00 AM | `cron(0 6 * * ? *)` | America/Los_Angeles |
+| `stockfinder-stop` | 6:00 PM | `cron(0 18 * * ? *)` | America/Los_Angeles |
 
-Runs **every day** (7 days/week). Timezone auto-adjusts for EST/EDT.
+Runs **every day** (7 days/week). Timezone auto-adjusts for PST/PDT.
 
 ```bash
 # Disable schedules (e.g. vacation)
@@ -56,10 +57,10 @@ aws ec2 stop-instances  --instance-ids i-07a6434db14d346ac --region us-east-1
 | EC2 t3.small (12 hrs/day × 31 days) | 372 hrs @ $0.0208/hr | ~$7.74 |
 | EBS root 20 GB gp3 | $0.08/GB | $1.60 |
 | EBS data 20 GB gp3 | $0.08/GB | $1.60 |
-| Public IPv4 | $0.005/hr × 744 hrs | $3.65 |
-| **Total** | | **~$14.59/month** |
+| Elastic IP (stopped 12 hrs/day) | 372 hrs @ $0.005/hr | ~$1.86 |
+| **Total** | | **~$12.80/month** |
 
-Always-on (24/7) would be ~$22/month.
+Always-on (24/7) would be ~$22/month. Elastic IP is free while instance is running.
 
 ## Server Layout
 
@@ -119,7 +120,7 @@ SHOW TABLES;
 
 To change the password:
 ```bash
-ssh -i ~/.ssh/stockfinder-key.pem ec2-user@98.94.81.13
+ssh -i ~/.ssh/stockfinder-key.pem ec2-user@34.202.172.8
 /opt/stockfinder/.venv/bin/python3 -c "
 import bcrypt
 h = bcrypt.hashpw(b'NewPassword!', bcrypt.gensalt(12)).decode()
@@ -139,10 +140,10 @@ sudo systemctl restart stockfinder
 rsync -av -e "ssh -i ~/.ssh/stockfinder-key.pem" \
   --exclude='.env' --exclude='ui/node_modules' --exclude='ui/dist' \
   --exclude='__pycache__' --exclude='.git' --exclude='*.db' \
-  . ec2-user@98.94.81.13:/home/ec2-user/stockfinder/
+  . ec2-user@34.202.172.8:/home/ec2-user/stockfinder/
 
 # 2. SSH and deploy
-ssh -i ~/.ssh/stockfinder-key.pem ec2-user@98.94.81.13
+ssh -i ~/.ssh/stockfinder-key.pem ec2-user@34.202.172.8
 sudo cp -r /home/ec2-user/stockfinder/. /opt/stockfinder/
 sudo bash /opt/stockfinder/scripts/deploy.sh
 ```
@@ -150,7 +151,7 @@ sudo bash /opt/stockfinder/scripts/deploy.sh
 ## SSH Access
 
 ```bash
-ssh -i ~/.ssh/stockfinder-key.pem ec2-user@98.94.81.13
+ssh -i ~/.ssh/stockfinder-key.pem ec2-user@34.202.172.8
 ```
 
 ## Security Group (`stockfinder-sg`)
@@ -171,6 +172,6 @@ ssh -i ~/.ssh/stockfinder-key.pem ec2-user@98.94.81.13
 
 ## iPhone Access
 
-Open Safari → `http://98.94.81.13/` → Share → **Add to Home Screen**
+Open Safari → `http://34.202.172.8/` → Share → **Add to Home Screen**
 
 Must use Safari (not Chrome) for Add to Home Screen.
