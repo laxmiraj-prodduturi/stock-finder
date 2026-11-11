@@ -55,8 +55,8 @@ export default function App() {
   const [agentMode, setAgentMode]     = useState(loadAgentMode)
   const [monitor, setMonitor]         = useState({ active: false, lastUpdate: null, tickers: [], error: null })
   const streamRef = useRef(null)
-  const watchlist = useWatchlist()
-  const portfolio = usePortfolio()
+  const watchlist = useWatchlist(user)
+  const portfolio = usePortfolio(user)
 
   // Persist agent mode across sessions
   useEffect(() => {

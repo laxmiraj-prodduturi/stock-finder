@@ -15,7 +15,7 @@ const EMPTY_PORTFOLIO = {
   timestamp: null,
 }
 
-export function usePortfolio() {
+export function usePortfolio(user) {
   const [portfolio, setPortfolio] = useState(EMPTY_PORTFOLIO)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
@@ -40,9 +40,10 @@ export function usePortfolio() {
     }
   }, [])
 
+  // Load only once logged in; reload when the logged-in user changes
   useEffect(() => {
-    refresh()
-  }, [refresh])
+    if (user) refresh()
+  }, [user, refresh])
 
   return {
     ...portfolio,

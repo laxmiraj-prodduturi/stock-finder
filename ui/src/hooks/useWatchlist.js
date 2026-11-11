@@ -60,14 +60,15 @@ async function apiFetch(path, opts = {}) {
   return res.json()
 }
 
-export function useWatchlist() {
+export function useWatchlist(user) {
   const [lists, setLists] = useState(loadLists)
   const [activeList, setActiveListState] = useState(loadActiveList)
   const synced = useRef(false)
   const tickers = lists[activeList] ?? []
 
-  // On mount: load from DB, fall back to localStorage
+  // Once logged in: load from DB, fall back to localStorage
   useEffect(() => {
+    if (!user) return
     apiFetch('/db/watchlist')
       .then(data => {
         const dbTickers = data.tickers ?? []
@@ -90,7 +91,7 @@ export function useWatchlist() {
         // API unavailable — keep local state, mark unsynced
         synced.current = false
       })
-  }, [])
+  }, [user])
 
   // Keep localStorage in sync as fallback
   useEffect(() => {
