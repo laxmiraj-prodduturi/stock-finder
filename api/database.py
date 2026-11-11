@@ -298,12 +298,17 @@ def journal_recent(limit: int = 25) -> list[dict]:
         return [journal_row(r) for r in rows]
 
 
-def journal_count_since(event_type: str, status: str, since: datetime) -> int:
+def _event_types(event_type: str | tuple[str, ...] | list[str]) -> list[str]:
+    return [event_type] if isinstance(event_type, str) else list(event_type)
+
+
+def journal_count_since(event_type: str | tuple[str, ...], status: str, since: datetime) -> int:
+    """Count journal events of one or more event types since a time."""
     with Session(engine) as s:
         rows = (
             s.execute(
                 select(TradeJournalEvent)
-                .where(TradeJournalEvent.event_type == event_type)
+                .where(TradeJournalEvent.event_type.in_(_event_types(event_type)))
                 .where(TradeJournalEvent.status == status)
                 .where(TradeJournalEvent.created_at >= since)
             )
@@ -313,13 +318,28 @@ def journal_count_since(event_type: str, status: str, since: datetime) -> int:
         return len(rows)
 
 
-def journal_last_symbol_event(symbol: str, event_type: str, status: str) -> dict | None:
+def journal_events_since(event_type: str | tuple[str, ...], status: str, since: datetime) -> list[dict]:
+    with Session(engine) as s:
+        rows = (
+            s.execute(
+                select(TradeJournalEvent)
+                .where(TradeJournalEvent.event_type.in_(_event_types(event_type)))
+                .where(TradeJournalEvent.status == status)
+                .where(TradeJournalEvent.created_at >= since)
+            )
+            .scalars()
+            .all()
+        )
+        return [journal_row(r) for r in rows]
+
+
+def journal_last_symbol_event(symbol: str, event_type: str | tuple[str, ...], status: str) -> dict | None:
     with Session(engine) as s:
         event = (
             s.execute(
                 select(TradeJournalEvent)
                 .where(TradeJournalEvent.symbol == symbol)
-                .where(TradeJournalEvent.event_type == event_type)
+                .where(TradeJournalEvent.event_type.in_(_event_types(event_type)))
                 .where(TradeJournalEvent.status == status)
                 .order_by(TradeJournalEvent.created_at.desc())
                 .limit(1)

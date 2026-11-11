@@ -711,3 +711,20 @@ class TestRecommendScalp:
 
         assert scalp.entry_timing.state == "avoid_late"
         assert "VWAP" in scalp.entry_timing.avoid_reason
+
+
+def test_below_average_rvol_does_not_earn_volume_points():
+    """AutoPilot runs with min_rvol=0.5; 0.8x volume must not score like heavy volume."""
+    from stock_finder import Scanner, ScanConfig
+    from stock_finder.config import GateConfig
+    from stock_finder.model import Bias, SignalValues
+
+    scanner = Scanner(market_provider=None, news_provider=None)
+    cfg = ScanConfig(basket=["X"], gates=GateConfig(min_rvol=0.5))
+
+    low = scanner.recommend_scalp(SignalValues(rvol=0.8), Bias.LONG, cfg)
+    mid = scanner.recommend_scalp(SignalValues(rvol=1.2), Bias.LONG, cfg)
+    high = scanner.recommend_scalp(SignalValues(rvol=1.8), Bias.LONG, cfg)
+
+    assert low.score < mid.score < high.score
+    assert "Volume is not elevated enough for a clean scalp" in low.invalidations

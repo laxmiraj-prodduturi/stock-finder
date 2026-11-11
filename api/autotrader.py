@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -34,6 +34,7 @@ from api.database import (
     auto_position_list,
     auto_position_set_fill,
     journal_add,
+    journal_events_since,
     paper_session_create,
     paper_session_close,
     paper_trade_open,
@@ -87,7 +88,6 @@ def _fetch_symbol_meta(symbol: str) -> dict:
     result: dict = {"sector": None, "short_pct": None, "earnings_blackout": False}
     try:
         import yfinance as yf
-        from datetime import date, timedelta
 
         tk = yf.Ticker(symbol)
         info = tk.info or {}
@@ -217,7 +217,11 @@ class AutoTrader:
         self._loss_cooldown_minutes = loss_cooldown_minutes
 
         self._running = False
-        self._eod_flattened = False
+        # ET trading date on which the EOD flatten last ran (resets each day so
+        # a session left running overnight still flattens on day two)
+        self._eod_flattened_on: Optional[date] = None
+        # ET trading date → realized P&L of AutoPilot exits that day
+        self._realized_by_day: Dict[date, Decimal] = {}
         self._tasks: List[asyncio.Task] = []
         # order_id → {symbol, side, quantity, entry_price, initial_stop, placed_at}
         self._pending_entries: Dict[str, dict] = {}
@@ -236,9 +240,12 @@ class AutoTrader:
         if self._running:
             return
         self._running = True
-        self._eod_flattened = False
-        self._close_stale_positions()
+        # Order matters: restore pending entries and still-held positions
+        # before anything else touches the DB, so a restart never leaves a
+        # live position without its trailing stop.
         self._reconcile_pending()
+        self._restore_active_positions()
+        self._seed_realized_today()
         if self._paper_mode:
             self._session_key = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
             paper_session_create(
@@ -310,7 +317,8 @@ class AutoTrader:
             "min_atr": self._min_atr,
             "active_positions": len(active),
             "pending_entries": len(pending),
-            "eod_flattened": self._eod_flattened,
+            "eod_flattened": self._eod_flattened_on == datetime.now(_ET).date(),
+            "day_pnl": str(round(self._day_pnl(), 2)),
             "lunch_pause_active": self._lunch_pause and self._is_lunch_chop(),
             "lunch_pause_enabled": self._lunch_pause,
             "trail_amount": str(self._trail_amount),
@@ -523,6 +531,21 @@ class AutoTrader:
             entry_price, outcome.bias.value, self._profit_target, self._stop_loss
         )
 
+        # AutoPilot's own daily loss limit: realized exits today plus the
+        # unrealized P&L of positions it is holding right now.
+        max_loss = Decimal(str(abs(load_risk_config().max_daily_loss)))
+        day_pnl = self._day_pnl()
+        if day_pnl <= -max_loss:
+            logger.info("AutoTrader: daily loss limit hit (%s) — no new entries", day_pnl)
+            journal_add(
+                event_type="auto_entry_rejected",
+                status="rejected",
+                symbol=symbol,
+                side=side,
+                reasons=[f"AutoPilot day P&L {day_pnl:.2f} breached max loss -{max_loss:.2f}"],
+            )
+            return
+
         # Validate against risk engine before touching the broker
         try:
             orders_resp = self._broker.fetch_orders()
@@ -545,6 +568,7 @@ class AutoTrader:
             },
             orders_response=orders_resp,
             portfolio_payload=portfolio,
+            held_positions=len(self._trailing_stops),
         )
 
         if not risk["allowed"]:
@@ -765,6 +789,7 @@ class AutoTrader:
                 if last is None:
                     continue
 
+                ts["last"] = last
                 side = ts["side"]
                 trail = self._trail_amount
 
@@ -788,7 +813,10 @@ class AutoTrader:
                         "AUTO TRAIL STOP ▶ %s %s last=%s stop=%s watermark=%s",
                         symbol, side.upper(), last, ts["stop_level"], ts["watermark"],
                     )
-                    self._exit_trailing_stop(symbol, ts, last)
+                    # A market exit fills at the bid (long) or ask (short), not
+                    # at the last trade — use that for the recorded P&L.
+                    book = _safe_decimal(quote.get("bid") if side == "buy" else quote.get("ask"))
+                    self._exit_trailing_stop(symbol, ts, book or last)
 
             except Exception:
                 logger.exception("AutoTrader: trailing stop update failed for %s", symbol)
@@ -841,12 +869,12 @@ class AutoTrader:
             except Exception:
                 logger.exception("paper trail exit: failed to close trade for %s", symbol)
 
+        self._record_realized(pnl)
         is_loss = pnl < 0
 
         # Impose cooldown on the symbol after a stop-out to prevent re-entering a falling knife
         if is_loss and self._loss_cooldown_minutes > 0:
             cooldown_until = datetime.now(timezone.utc).replace(microsecond=0)
-            from datetime import timedelta
             cooldown_until = cooldown_until + timedelta(minutes=self._loss_cooldown_minutes)
             self._loss_cooldowns[symbol] = cooldown_until
             logger.info(
@@ -910,20 +938,25 @@ class AutoTrader:
     # ── EOD flat ──────────────────────────────────────────────────────────────
 
     async def _eod_check(self) -> None:
-        if self._eod_flattened:
+        now = datetime.now(_ET)
+        if self._eod_flattened_on == now.date():
             return
-        now_et = datetime.now(_ET).time()
-        if now_et >= self._session_end:
+        if now.time() >= self._session_end:
             logger.info(
                 "AutoTrader: session end %s ET reached — flattening all positions",
                 self._session_end,
             )
             await asyncio.to_thread(self._flatten_all_sync, "eod_flat")
-            self._eod_flattened = True
+            self._eod_flattened_on = now.date()
 
     def _flatten_all_sync(self, reason: str) -> None:
-        """Cancel all open orders and market-close all open equity positions."""
-        # 1. Clear trailing stop tracking (positions will be closed below via market orders)
+        """Cancel AutoPilot's pending entries and market-close the positions AutoPilot opened.
+
+        Only positions AutoPilot itself opened are closed. Other holdings in the
+        brokerage account (long-term stocks, options) are never touched.
+        """
+        # 1. Snapshot what AutoPilot owns before clearing trailing-stop tracking
+        owned = self._owned_positions()
         self._trailing_stops.clear()
 
         # 1b. Cancel any pending trailing stop exit market orders to prevent double-sell.
@@ -960,25 +993,46 @@ class AutoTrader:
                 logger.exception("AutoTrader: failed to cancel entry %s during flatten", order_id)
         self._pending_entries.clear()
 
-        # 3. Market-close all open equity positions
+        # 3. Market-close AutoPilot's positions, capped at what the broker
+        #    actually holds in the same direction
         try:
-            positions = _normalize_positions(self._broker.fetch_positions())
+            held = {
+                str(p.get("symbol", "")).upper(): int(float(p.get("quantity") or 0))
+                for p in _normalize_positions(self._broker.fetch_positions())
+            }
         except Exception:
             logger.exception("AutoTrader: could not fetch positions for flatten")
-            positions = []
+            held = {}
 
         closed = 0
-        for pos in positions:
-            symbol = str(pos.get("symbol", "")).upper()
-            qty = int(float(pos.get("quantity") or 0))
-            if not symbol or qty == 0:
+        exit_prices: Dict[str, Decimal] = {}
+        for symbol, (side, own_qty) in owned.items():
+            broker_qty = held.get(symbol, 0)
+            if side == "buy":
+                qty = min(own_qty, max(broker_qty, 0))
+                exit_side = "sell"
+            else:
+                qty = min(own_qty, max(-broker_qty, 0))
+                exit_side = "buy_to_cover"
+            if qty <= 0:
+                logger.warning(
+                    "AutoTrader flatten: %s %s x%s not held at broker (holding %s) — skipping",
+                    side, symbol, own_qty, broker_qty,
+                )
                 continue
-            exit_side = "sell" if qty > 0 else "buy_to_cover"
+            try:
+                quote = self._market.fetch_premarket_snapshot(symbol)
+                px = _safe_decimal(quote.get("bid") if side == "buy" else quote.get("ask")) \
+                    or _safe_decimal(quote.get("last"))
+                if px:
+                    exit_prices[symbol] = px
+            except Exception:
+                logger.debug("AutoTrader flatten: no quote for %s", symbol)
             try:
                 resp = self._broker.place_market_order(
                     symbol=symbol,
                     side=exit_side,
-                    quantity=abs(qty),
+                    quantity=qty,
                     tag="auto_flat",
                 )
                 closed += 1
@@ -1018,7 +1072,12 @@ class AutoTrader:
             auto_position_close(pos.get("entry_order_id"), reason=reason)
 
         if self._paper_mode and self._session_key:
-            paper_trade_close_all_open(self._session_key, exit_type=reason)
+            # Trades not already closed by a simulated fill get the quoted exit price
+            paper_trade_close_all_open(
+                self._session_key,
+                exit_type=reason,
+                exit_prices={k: str(v) for k, v in exit_prices.items()},
+            )
             if reason in ("eod_flat",):
                 paper_session_close(self._session_key)
 
@@ -1067,6 +1126,7 @@ class AutoTrader:
                     exit_type=exit_type,
                     realized_pnl=str(round(pnl, 2)),
                 )
+                self._record_realized(pnl)
                 logger.info(
                     "PAPER %s ■ %s exit@%s pnl=%s",
                     exit_type.upper(), sym, fill_price, round(pnl, 2),
@@ -1203,23 +1263,102 @@ class AutoTrader:
 
         return True
 
-    def _close_stale_positions(self) -> None:
-        """Mark any leftover active/pending positions from a previous session as closed."""
-        stale = auto_position_list(status="active") + auto_position_list(status="pending_fill")
-        for pos in stale:
+    def _restore_active_positions(self) -> None:
+        """On start-up, put still-held positions from a previous run back under a trailing stop.
+
+        A DB 'active' position whose shares are still held at the broker gets its
+        trailing stop rebuilt from the recorded fill and initial stop. Positions
+        the broker no longer holds are marked closed.
+        """
+        active = auto_position_list(status="active")
+        if not active:
+            return
+        try:
+            held = {
+                str(p.get("symbol", "")).upper(): int(float(p.get("quantity") or 0))
+                for p in _normalize_positions(self._broker.fetch_positions())
+            }
+        except Exception:
+            logger.exception("AutoTrader: could not fetch positions to restore trailing stops")
+            held = None
+
+        restored = closed = 0
+        for pos in active:
             oid = pos.get("entry_order_id")
-            if oid:
-                auto_position_close(oid, reason="session_start_cleanup")
-        if stale:
-            logger.info(
-                "AutoTrader: closed %d stale positions from previous session at startup",
-                len(stale),
-            )
-            journal_add(
-                event_type="auto_session",
-                status="cleanup",
-                payload={"stale_positions_closed": len(stale)},
-            )
+            symbol = str(pos.get("symbol", "")).upper()
+            side = pos.get("side")
+            qty = int(pos.get("quantity") or 0)
+            fill = _safe_decimal(pos.get("fill_price"))
+            stop = _safe_decimal(pos.get("stop_price"))
+            broker_qty = (held or {}).get(symbol, 0)
+            still_held = broker_qty > 0 if side == "buy" else broker_qty < 0
+            if held is not None and still_held and fill and stop and symbol not in self._trailing_stops:
+                self._trailing_stops[symbol] = {
+                    "entry_price": fill,
+                    "watermark": fill,
+                    "stop_level": stop,
+                    "initial_stop": stop,
+                    "side": side,
+                    "quantity": min(qty, abs(broker_qty)),
+                    "entry_order_id": oid,
+                }
+                restored += 1
+            elif held is not None and oid:
+                auto_position_close(oid, reason="not_held_at_start")
+                closed += 1
+            # held is None → broker unreachable: leave the DB row active so the
+            # next start can try again rather than forgetting the position
+
+        logger.info(
+            "AutoTrader: start-up — restored %d trailing stop(s), closed %d stale position(s)",
+            restored, closed,
+        )
+        journal_add(
+            event_type="auto_session",
+            status="restore",
+            payload={"restored": restored, "stale_closed": closed},
+        )
+
+    def _owned_positions(self) -> Dict[str, tuple]:
+        """symbol → (side, quantity) for every position AutoPilot opened and still tracks."""
+        owned: Dict[str, tuple] = {
+            sym: (ts["side"], int(ts["quantity"])) for sym, ts in self._trailing_stops.items()
+        }
+        for pos in auto_position_list(status="active"):
+            sym = str(pos.get("symbol", "")).upper()
+            if sym and sym not in owned:
+                owned[sym] = (pos.get("side"), int(pos.get("quantity") or 0))
+        return owned
+
+    def _seed_realized_today(self) -> None:
+        """Load today's realized trailing-stop P&L from the journal so a restart
+        mid-day doesn't reset the daily loss limit."""
+        today = datetime.now(_ET).date()
+        start_utc = datetime.combine(today, time(0, 0), tzinfo=_ET).astimezone(timezone.utc).replace(tzinfo=None)
+        total = Decimal("0")
+        try:
+            for ev in journal_events_since("auto_trail_exit", "accepted", start_utc):
+                pnl = _safe_decimal((ev.get("payload") or {}).get("realized_pnl"))
+                if pnl is not None:
+                    total += pnl
+        except Exception:
+            logger.exception("AutoTrader: could not load today's realized P&L")
+        self._realized_by_day[today] = total
+
+    def _record_realized(self, pnl) -> None:
+        today = datetime.now(_ET).date()
+        self._realized_by_day[today] = self._realized_by_day.get(today, Decimal("0")) + Decimal(str(pnl))
+
+    def _day_pnl(self) -> Decimal:
+        """Realized P&L of today's AutoPilot exits plus unrealized P&L of open positions."""
+        total = self._realized_by_day.get(datetime.now(_ET).date(), Decimal("0"))
+        for ts in self._trailing_stops.values():
+            last = ts.get("last")
+            if last is None:
+                continue
+            move = (last - ts["entry_price"]) if ts["side"] == "buy" else (ts["entry_price"] - last)
+            total += move * ts["quantity"]
+        return total
 
     def _reconcile_pending(self) -> None:
         """On start-up, reload any pending_fill positions from DB into memory."""

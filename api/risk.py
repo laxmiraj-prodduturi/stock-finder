@@ -88,6 +88,11 @@ def current_position_quantity(portfolio_payload: dict, symbol: str) -> float:
     return 0.0
 
 
+# Journal event types that represent a newly submitted entry order, whether placed
+# manually (/orders) or by AutoPilot. Daily trade limits and cooldowns count both.
+ENTRY_EVENT_TYPES = ("submit_order", "auto_entry_order")
+
+
 def validate_order(
     *,
     symbol: str,
@@ -98,7 +103,14 @@ def validate_order(
     orders_response: dict,
     portfolio_payload: dict,
     config: RiskConfig | None = None,
+    held_positions: int = 0,
 ) -> dict:
+    """Validate an order against risk limits.
+
+    held_positions: open positions that have no working order at the broker
+    (e.g. AutoPilot positions protected by a software trailing stop). They
+    count toward max_concurrent_trades alongside open orders.
+    """
     cfg = config or load_risk_config()
     symbol = symbol.upper()
     reasons: list[str] = []
@@ -124,19 +136,22 @@ def validate_order(
         reasons.append(f"Projected position {projected_qty:g} exceeds max position size {cfg.max_position_size}")
 
     open_orders = active_orders(orders_response)
-    if len(open_orders) >= cfg.max_concurrent_trades:
-        reasons.append(f"Open orders {len(open_orders)} reached max concurrent trades {cfg.max_concurrent_trades}")
+    concurrent = len(open_orders) + held_positions
+    if concurrent >= cfg.max_concurrent_trades:
+        reasons.append(
+            f"Open orders + positions ({concurrent}) reached max concurrent trades {cfg.max_concurrent_trades}"
+        )
 
     for order in open_orders:
         if str(order.get("symbol", "")).upper() == symbol:
             reasons.append(f"Active order already exists for {symbol}")
             break
 
-    trades_today = journal_count_since("submit_order", "accepted", _today_start_utc())
+    trades_today = journal_count_since(ENTRY_EVENT_TYPES, "accepted", _today_start_utc())
     if trades_today >= cfg.max_trades_per_day:
         reasons.append(f"Trades today {trades_today} reached max trades per day {cfg.max_trades_per_day}")
 
-    last_submit = journal_last_symbol_event(symbol, "submit_order", "accepted")
+    last_submit = journal_last_symbol_event(symbol, ENTRY_EVENT_TYPES, "accepted")
     cooldown_until = None
     if last_submit and last_submit.get("created_at"):
         try:
@@ -237,7 +252,7 @@ def minimal_portfolio(balances: dict, positions_response: dict) -> dict:
 def risk_status(*, portfolio_payload: dict, orders_response: dict) -> dict:
     cfg = load_risk_config()
     open_orders = active_orders(orders_response)
-    trades_today = journal_count_since("submit_order", "accepted", _today_start_utc())
+    trades_today = journal_count_since(ENTRY_EVENT_TYPES, "accepted", _today_start_utc())
     daily_pnl = account_day_pnl(portfolio_payload)
     return {
         "kill_switch": risk_control_get("kill_switch"),
