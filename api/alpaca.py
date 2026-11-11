@@ -1,9 +1,10 @@
 """
 Alpaca market-data client: screener (most-actives, movers) and Benzinga news.
 
-Used for *discovery and context only*. On the free plan the REST data is
-15-minute delayed, which is fine for "which stocks are in play today" and for
-news, but never for prices or spreads — those come from Tradier quotes.
+Used for *discovery and context only*: which stocks are in play, and news.
+Prices and spreads come from Tradier quotes. Screener freshness depends on the
+account's data entitlement, so callers report the observed `last_updated` age
+rather than assuming a fixed delay.
 
 Keys come from ALPACA_API_KEY / ALPACA_API_SECRET. Without them, from_env()
 returns None and callers fall back to other sources.
@@ -80,8 +81,8 @@ class AlpacaData:
     # ── Snapshots (latest trade + daily bars) ────────────────────────────────
 
     def snapshots(self, symbols: List[str], feed: str = "sip", chunk: int = 200) -> Dict[str, dict]:
-        """{symbol: snapshot}. Free plan: 'sip' is 15-min delayed, 'iex' is real-time
-        but IEX-only (which trades 8:00–17:00 ET, so it has some pre-market prints)."""
+        """{symbol: snapshot}. The free plan rejects recent 'sip' snapshots (HTTP 403);
+        'iex' works but covers IEX trades only (IEX trades 8:00–17:00 ET)."""
         out: Dict[str, dict] = {}
         for i in range(0, len(symbols), chunk):
             part = symbols[i:i + chunk]

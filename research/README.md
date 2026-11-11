@@ -54,11 +54,19 @@ Picks are made at 10:00 ET from data available then; five picks a day per method
   target, every method/rule combination is between −0.20R and +0.08R per trade,
   none significant. The tight stop gets whipsawed most on the movers — the
   stocks that move the most.
-- **The setup filter (`setup_state`) is not selective:** it fires on ~100% of
-  picks by noon and doesn't improve results. Treat "actionable" as a description
-  of the chart, not as an edge.
+- **Setup detection describes the chart; it isn't an edge.** The first version
+  fired on ~100% of picks by noon. The stricter v2 rules (bounded VWAP zone,
+  reclaim margin, rejection candle, volume confirmation, most-recent ORB
+  re-break) fire on 48–63% of picks — selective now — but still return −0.04R to
+  −0.23R per trade (none significant). The app labels these states
+  `setup_detected` / `forming` / `extended` / `no_setup`, not "actionable".
 - **Benzinga catalysts** slightly improved movers (−0.03R vs −0.18R at market entry)
   but not significantly.
+
+AutoPilot's `daily_picks` strategy trades `setup_detected` picks with these plan
+rules, so it is **paper-only** (`AUTOPILOT_PICKS_ALLOW_LIVE` must be set to trade
+live). Every detected setup it sees is journaled as `pick_candidate`, so paper
+results can be compared with this backtest going forward.
 
 Next questions worth testing (decide the rules *before* looking at results):
 wider stops / hold-to-close on movers in the direction of the day's move, and a

@@ -8,11 +8,15 @@ Two independent layers:
    1.01 = material agreement, 5.02 = executive change. These are official
    disclosures, not keyword guesses.
 
-2. Headlines — first provider that returns articles, in this order:
-     Finnhub (FINNHUB_API_KEY) → Alpaca/Benzinga (ALPACA_API_KEY/SECRET)
-     → Yahoo via yfinance (no key, unofficial) → Tavily (TAVILY_API_KEY)
-   Headlines get keyword tags (earnings, analyst, ...) that describe what the
-   headline is about; they are not verified.
+   Requires SEC_USER_AGENT ("<app name> <contact email>"): SEC's fair-access
+   policy asks automated clients to identify themselves, so EDGAR stays off
+   until it's set.
+
+2. Headlines — results from the keyed providers (Finnhub, Alpaca/Benzinga)
+   are merged, de-duplicated and ranked by recency, how directly they concern
+   the ticker, and catalyst specificity. Yahoo (no key, unofficial) and then
+   Tavily are used only if the keyed providers return nothing. Keyword tags
+   (earnings, analyst, ...) describe headlines; they are not verified.
 
 Every item has the same shape: {title, url, published (ISO UTC), source,
 catalysts}.
@@ -34,9 +38,6 @@ logger = logging.getLogger(__name__)
 
 # ── SEC EDGAR ─────────────────────────────────────────────────────────────────
 
-# SEC's fair-access policy asks automated clients to identify themselves.
-# Set SEC_USER_AGENT to "<app name> <contact email>" to use your own contact.
-_DEFAULT_SEC_UA = "stock-finder/1.0 (research client; admin@example.com)"
 _SEC_MIN_INTERVAL = 0.12           # stay well under SEC's 10 requests/second
 
 # 8-K item code → catalyst label. 9.01 (exhibits) is omitted: it's attached to
@@ -69,16 +70,21 @@ class Edgar:
     """Minimal EDGAR client: ticker→CIK map (cached daily) and recent 8-K/6-K."""
 
     def __init__(self, user_agent: Optional[str] = None, timeout: float = 10.0):
+        user_agent = user_agent or os.environ.get("SEC_USER_AGENT", "").strip()
+        if not user_agent:
+            raise ValueError("SEC_USER_AGENT is required for EDGAR access")
         self._session = requests.Session()
         self._session.headers.update({
-            "User-Agent": user_agent or os.environ.get("SEC_USER_AGENT") or _DEFAULT_SEC_UA,
+            "User-Agent": user_agent,
             "Accept-Encoding": "gzip, deflate",
         })
         self._timeout = timeout
         self._ciks: Dict[str, int] = {}
         self._ciks_day: Optional[str] = None
         self._submissions: Dict[int, Tuple[float, dict]] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()          # request pacing
+        self._map_lock = threading.Lock()      # one ticker-map download at a time
+        self._sub_lock = threading.Lock()
         self._last_request = 0.0
 
     def _get(self, url: str) -> dict:
@@ -94,18 +100,22 @@ class Edgar:
     def cik(self, ticker: str) -> Optional[int]:
         today = datetime.now(timezone.utc).date().isoformat()
         if self._ciks_day != today:
-            data = self._get("https://www.sec.gov/files/company_tickers.json")
-            self._ciks = {v["ticker"].upper(): int(v["cik_str"]) for v in data.values()}
-            self._ciks_day = today
+            with self._map_lock:  # concurrent callers wait for one download
+                if self._ciks_day != today:
+                    data = self._get("https://www.sec.gov/files/company_tickers.json")
+                    self._ciks = {v["ticker"].upper(): int(v["cik_str"]) for v in data.values()}
+                    self._ciks_day = today
         t = ticker.upper()
         return self._ciks.get(t) or self._ciks.get(t.replace(".", "-"))
 
     def submissions(self, cik: int, ttl: float = 300) -> dict:
-        hit = self._submissions.get(cik)
+        with self._sub_lock:
+            hit = self._submissions.get(cik)
         if hit and time.monotonic() - hit[0] < ttl:
             return hit[1]
         data = self._get(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")
-        self._submissions[cik] = (time.monotonic(), data)
+        with self._sub_lock:
+            self._submissions[cik] = (time.monotonic(), data)
         return data
 
     def current_reports(self, ticker: str, since: datetime, until: Optional[datetime] = None) -> List[dict]:
@@ -178,7 +188,7 @@ def finnhub_news(symbol: str, since: datetime, key: str, limit: int = 3) -> List
 
 
 def alpaca_news(symbol: str, since: datetime, alpaca: AlpacaData, limit: int = 3) -> List[dict]:
-    articles = alpaca.news([symbol], start=since, limit=10)
+    articles = alpaca.news([symbol], start=since, limit=max(limit, 10))
     return news_by_symbol(articles, [symbol], per_symbol=limit)[symbol]
 
 
@@ -226,17 +236,20 @@ def tavily_news(symbol: str, since: datetime, key: str, limit: int = 3) -> List[
 
 
 HeadlineFn = Callable[[str, datetime], List[dict]]
+POOL = 10
 
 
 def headline_providers(alpaca: Optional[AlpacaData]) -> List[Tuple[str, HeadlineFn]]:
     """Configured headline providers, in preference order."""
+    # Each provider returns a pool (up to POOL items); merged_headlines ranks the
+    # combined pool and keeps the best few, so relevant items aren't cut early.
     providers: List[Tuple[str, HeadlineFn]] = []
     fk = os.environ.get("FINNHUB_API_KEY", "").strip()
     if fk:
-        providers.append(("finnhub", lambda s, since: finnhub_news(s, since, fk)))
+        providers.append(("finnhub", lambda s, since: finnhub_news(s, since, fk, limit=POOL)))
     if alpaca is not None:
-        providers.append(("benzinga", lambda s, since: alpaca_news(s, since, alpaca)))
-    providers.append(("yahoo", yahoo_news))
+        providers.append(("benzinga", lambda s, since: alpaca_news(s, since, alpaca, limit=POOL)))
+    providers.append(("yahoo", lambda s, since: yahoo_news(s, since, limit=POOL)))
     tk = os.environ.get("TAVILY_API_KEY", "").strip()
     if tk:
         providers.append(("tavily", lambda s, since: tavily_news(s, since, tk)))
@@ -270,13 +283,110 @@ def summarize(pick: dict) -> None:
 
 
 _edgar: Optional[Edgar] = None
+_edgar_lock = threading.Lock()
+
+
+def edgar_enabled() -> bool:
+    return bool(os.environ.get("SEC_USER_AGENT", "").strip())
+
+
+def edgar_disabled_reason() -> Optional[str]:
+    return None if edgar_enabled() else 'set SEC_USER_AGENT="<app name> <contact email>" to enable SEC filings'
 
 
 def edgar() -> Edgar:
     global _edgar
-    if _edgar is None:
-        _edgar = Edgar()
-    return _edgar
+    with _edgar_lock:
+        if _edgar is None:
+            _edgar = Edgar()
+        return _edgar
+
+
+# ── Merged headlines ─────────────────────────────────────────────────────────
+
+_KEYED = ("finnhub", "benzinga")
+
+
+def _norm_title(t: str) -> str:
+    return " ".join("".join(ch.lower() if ch.isalnum() else " " for ch in (t or "")).split())
+
+
+_NAME_NOISE = {"inc", "incorporated", "corp", "corporation", "co", "company", "ltd", "limited", "plc",
+               "holdings", "holding", "group", "the", "class", "common", "stock", "shares", "ordinary",
+               "sa", "nv", "ag", "se", "lp", "llc", "adr", "ads", "a", "b", "c"}
+
+
+def company_keywords(description: Optional[str]) -> List[str]:
+    """'The Coca-Cola Company' → ['coca cola']; 'Applied Digital Corp' → ['applied digital']."""
+    words = [w for w in _norm_title(description or "").split() if w not in _NAME_NOISE]
+    return [" ".join(words[:2])] if words else []
+
+
+def is_direct(item: dict, symbol: str, names: List[str]) -> bool:
+    """Headline is about this company: it names the ticker or company, or the
+    article is tagged to this ticker alone (Benzinga gives tags)."""
+    title = item.get("title") or ""
+    norm = f" {_norm_title(title)} "
+    if any(f" {n} " in norm for n in names if n):
+        return True
+    if f" {symbol.lower()} " in norm or f"({symbol.upper()})" in title:
+        return True
+    tagged = item.get("tagged_symbols")
+    return tagged == 1
+
+
+def _relevance(item: dict, symbol: str, names: List[str]) -> tuple:
+    """Sort key: direct association with the company, catalyst specificity, recency."""
+    return (1 if is_direct(item, symbol, names) else 0, 1 if item.get("catalysts") else 0,
+            item.get("published") or "")
+
+
+def merged_headlines(symbol: str, since: datetime, providers: List[Tuple[str, HeadlineFn]],
+                     limit: int = 3, company: Optional[str] = None) -> Tuple[List[dict], List[str]]:
+    """Merge keyed providers' headlines; fall back to the others only if empty.
+
+    Returns (items, provider names that contributed). Each item keeps `source`
+    (the publisher) and gets `provider`.
+    """
+    keyed = [(n, f) for n, f in providers if n in _KEYED]
+    others = [(n, f) for n, f in providers if n not in _KEYED]
+    merged: List[dict] = []
+    seen_urls, seen_titles, used = set(), set(), []
+
+    def take(group):
+        for name, fn in group:
+            try:
+                items = fn(symbol, since)
+            except Exception as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                logger.info("headline provider %s failed for %s: %s%s", name, symbol,
+                            type(exc).__name__, f" (HTTP {status})" if status else "")
+                continue
+            added = False
+            for it in items:
+                url, title = it.get("url") or "", _norm_title(it.get("title"))
+                if (url and url in seen_urls) or (title and title in seen_titles):
+                    continue
+                seen_urls.add(url)
+                seen_titles.add(title)
+                merged.append({**it, "provider": name})
+                added = True
+            if added:
+                used.append(name)
+
+    take(keyed)
+    if not merged:
+        for single in others:   # first non-keyed provider that answers
+            take([single])
+            if merged:
+                break
+    names = company_keywords(company)
+    for it in merged:
+        it["direct"] = is_direct(it, symbol, names)
+    merged.sort(key=lambda it: _relevance(it, symbol, names), reverse=True)
+    top = merged[:limit]
+    # Providers credited only for what's shown
+    return top, [n for n in used if any(it["provider"] == n for it in top)]
 
 
 def default_since(now: datetime) -> datetime:

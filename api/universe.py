@@ -3,10 +3,13 @@ Universe discovery for Daily Picks: which stocks are in play today.
 
 Sources, in order of preference:
   1. Alpaca screener — most-actives (by volume and by trade count) and top
-     gainers/losers. Free plan: 15-minute delayed; movers reset at the open.
+     gainers/losers. Freshness depends on the account's data entitlement, so
+     the snapshot reports the observed `last_updated` age rather than assuming
+     a delay. Movers reset at the open.
      Pre-market, the screener still shows the previous session, so a gapper
-     scan is added: real-time IEX snapshots (IEX trades from 8:00 ET) across
-     the S&P 1500 plus the previous session's active names, ranked by gap.
+     scan is added: IEX snapshots across the S&P 1500 plus the previous
+     session's active names, ranked by gap. IEX trades only from 8:00 ET, so
+     names that moved 4:00–8:00 ET without trading on IEX are missed.
   2. Yahoo screener (yfinance) — most_actives, day_gainers, day_losers.
   3. The fixed watchlist.
 
@@ -56,6 +59,7 @@ class Discovery:
     # Pre-market only: latest IEX trade price per gapper (Tradier's 'last' may
     # not reflect pre-market trades)
     prices: Dict[str, float] = field(default_factory=dict)
+    fallback_reasons: List[str] = field(default_factory=list)
 
     def add(self, symbol: str, tag: str) -> None:
         if not symbol:
@@ -81,7 +85,7 @@ def from_alpaca(alpaca, now: datetime) -> Discovery:
     d.as_of = mv_updated or updated
     as_of = parse_utc(d.as_of)
     if as_of and as_of.astimezone(dp.ET).date() != now.astimezone(dp.ET).date():
-        d.note = "Screener still shows the previous session (it resets at the open, 15-min delayed)"
+        d.note = "Screener still shows the previous session (it resets at the open)"
     return d
 
 
@@ -156,11 +160,12 @@ def discover(alpaca, watchlist: List[dict], now: datetime, source: str = "auto")
                 for tag in tags:
                     gaps.add(sym, f"{tag} (prev session)")
             gaps.as_of = prior.as_of
-            gaps.note = "Pre-market: gappers from real-time IEX trades; screener lists are from the previous session"
+            gaps.note = ("Pre-market: gappers from IEX trades (from 8:00 ET; earlier movers not covered); "
+                         "screener lists are from the previous session")
             if gaps.symbols:
                 return gaps
         except Exception as exc:
-            logger.warning("pre-market gapper scan failed: %s", exc)
+            logger.warning("pre-market gapper scan failed: %s", _describe(exc))
     order = {"auto": ["alpaca", "yahoo", "watchlist"], "alpaca": ["alpaca", "watchlist"],
              "yahoo": ["yahoo", "watchlist"], "watchlist": ["watchlist"]}.get(source, ["watchlist"])
     errors = []
@@ -176,14 +181,23 @@ def discover(alpaca, watchlist: List[dict], now: datetime, source: str = "auto")
             else:
                 d = from_watchlist(watchlist)
             if d.symbols:
+                d.fallback_reasons = errors
                 if errors:
                     d.note = "; ".join(filter(None, [d.note, "fell back after " + ", ".join(errors)]))
                 return d
             errors.append(f"{name}: empty")
         except Exception as exc:
-            logger.warning("universe discovery via %s failed: %s", name, exc)
-            errors.append(f"{name}: {type(exc).__name__}")
-    return from_watchlist(watchlist)
+            logger.warning("universe discovery via %s failed: %s", name, _describe(exc))
+            errors.append(f"{name}: {_describe(exc)}")
+    d = from_watchlist(watchlist)
+    d.fallback_reasons = errors
+    return d
+
+
+def _describe(exc: Exception) -> str:
+    """Error type plus HTTP status — never the message (it can contain URLs)."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return f"{type(exc).__name__}" + (f" (HTTP {status})" if status else "")
 
 
 # ── Pre-filter on real-time quotes ────────────────────────────────────────────

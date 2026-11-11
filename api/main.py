@@ -5,7 +5,6 @@ import asyncio
 import json
 import logging
 import os
-import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
 from datetime import datetime, time, timezone
@@ -26,8 +25,7 @@ from pydantic import BaseModel, Field
 
 from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
-from api import daily_picks, universe
-from api import news
+from api import daily_picks, market_calendar, picks_service, universe
 from api.alpaca import AlpacaData
 from api.autotrader import AutoTrader
 from api.paper_broker import PaperBroker
@@ -36,7 +34,7 @@ from api.database import (
     watchlist_list, watchlist_add, watchlist_remove, watchlist_clear,
     screener_list, screener_add, screener_remove, screener_clear, screener_reorder,
     journal_add, journal_recent, risk_control_set,
-    auto_position_list,
+    auto_position_list, auto_position_close,
     paper_session_list, paper_session_trades,
 )
 from api.risk import active_orders, load_risk_config, risk_status, validate_order, load_trade_targets
@@ -85,6 +83,8 @@ except ImportError:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    if _tradier_key:  # holidays and early closes for session detection
+        market_calendar.configure(TradierMarketProvider(api_key=_tradier_key)._get)
     yield
 
 app = FastAPI(title="Stock Finder API", version="0.1.0", lifespan=lifespan)
@@ -880,6 +880,12 @@ class AutoSessionStartRequest(BaseModel):
     trail_amount: float = Field(default=0.40, ge=0.05, le=5.0)
     lunch_pause: bool = False
     loss_cooldown_minutes: int = Field(default=10, ge=0, le=120)
+    # "daily_picks": trade detected setups from the Daily Picks snapshot (same
+    # data and rules as the page); paper-only unless explicitly allowed.
+    strategy: Literal["scalp", "daily_picks"] = "scalp"
+    risk_dollars: float = Field(default=50.0, ge=1.0, le=5_000.0)
+    max_price: float = Field(default=150.0, ge=1.0)
+    last_entry: str = Field(default="15:00", pattern=r"^\d{2}:\d{2}$")
 
 
 class AutoSessionStopRequest(BaseModel):
@@ -896,7 +902,17 @@ async def start_auto_session(request: AutoSessionStartRequest):
     profit_target, stop_loss = load_trade_targets()
 
     cfg = load_risk_config()
-    symbols = request.symbols or cfg.allowed_symbols or []
+    picks_mode = request.strategy == "daily_picks"
+    if picks_mode and not request.paper_mode and os.environ.get(
+            "AUTOPILOT_PICKS_ALLOW_LIVE", "").lower() not in {"1", "true", "yes"}:
+        raise HTTPException(
+            status_code=403,
+            detail=("The daily_picks strategy is paper-only: its setups have not shown an edge in "
+                    "backtests. Set AUTOPILOT_PICKS_ALLOW_LIVE=true only after forward/paper "
+                    "validation."),
+        )
+    # daily_picks discovers its own universe; the symbol list is only for scalp
+    symbols = request.symbols or cfg.allowed_symbols or (["DAILY_PICKS"] if picks_mode else [])
     if not symbols:
         raise HTTPException(
             status_code=400,
@@ -910,8 +926,19 @@ async def start_auto_session(request: AutoSessionStartRequest):
     try:
         start_time = time.fromisoformat(request.session_start)
         end_time = time.fromisoformat(request.session_end)
+        last_entry = time.fromisoformat(request.last_entry)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"Invalid session time: {exc}")
+
+    picks_snapshot = None
+    if picks_mode:
+        def picks_snapshot():
+            # Exactly what /picks/daily computes, minus news/SEC context
+            # (context doesn't affect selection or orders)
+            return picks_service.build_snapshot(
+                market=_market_provider(), alpaca=_alpaca(), max_price=request.max_price,
+                risk_dollars=request.risk_dollars, with_context=False,
+            )
 
     if request.paper_mode:
         broker = PaperBroker(starting_cash=25_000)
@@ -938,7 +965,8 @@ async def start_auto_session(request: AutoSessionStartRequest):
         market_provider=_market_provider(),
         trading_provider=broker,
         symbols=symbols,
-        scan_interval=request.scan_interval,
+        # The picks snapshot is heavier than a scalp scan; refresh at most once a minute
+        scan_interval=max(request.scan_interval, 60) if picks_mode else request.scan_interval,
         monitor_interval=request.monitor_interval,
         quantity=request.quantity,
         min_scalp_score=request.min_scalp_score,
@@ -952,6 +980,9 @@ async def start_auto_session(request: AutoSessionStartRequest):
         trail_amount=Decimal(str(request.trail_amount)),
         lunch_pause=request.lunch_pause,
         loss_cooldown_minutes=request.loss_cooldown_minutes,
+        strategy=request.strategy,
+        picks_snapshot=picks_snapshot,
+        last_entry_time=last_entry,
     )
     await _autotrader.start()
     return _autotrader.status()
@@ -982,11 +1013,45 @@ def get_auto_session_status():
 
 @app.get("/auto/positions")
 def get_auto_positions(status: str | None = None):
-    """List auto-traded positions. Optional ?status= filter: pending_fill, active, closed, cancelled."""
-    valid = {"pending_fill", "active", "closed", "cancelled", "failed"}
+    """List auto-traded positions, including execution/reconciliation states."""
+    valid = {
+        "entry_intent", "pending_fill", "cancel_pending", "protection_pending",
+        "active", "exit_pending", "closed", "cancelled", "failed", "attention",
+    }
     if status and status not in valid:
         raise HTTPException(status_code=400, detail=f"status must be one of: {valid}")
     return {"positions": auto_position_list(status=status)}
+
+
+class ResolveAttentionRequest(BaseModel):
+    confirm: bool = False
+    note: str = Field(default="", max_length=500)
+
+
+@app.post("/auto/positions/{entry_order_id}/resolve")
+def resolve_attention_position(entry_order_id: str, request: ResolveAttentionRequest):
+    """Mark an 'attention' position as handled by a person at the broker.
+
+    AutoPilot halts new entries while any position needs attention, because the
+    outcome of an exit or protection order is unknown. Check the broker first
+    (is the position still held? is an exit order working?), fix it there, then
+    call this. It sends no orders; it only closes AutoPilot's record.
+    """
+    if not request.confirm:
+        raise HTTPException(status_code=400, detail="Set confirm=true after checking the position at the broker")
+    pos = next(
+        (p for p in auto_position_list(status="attention") if p.get("entry_order_id") == entry_order_id),
+        None,
+    )
+    if pos is None:
+        raise HTTPException(status_code=404, detail="No position in 'attention' with that entry order id")
+    auto_position_close(entry_order_id, reason="manual_resolved")
+    result = _autotrader.resolve_attention(entry_order_id) if _autotrader else {"execution_halted": False}
+    journal_add(
+        event_type="auto_attention_resolved", status="resolved", symbol=pos.get("symbol"),
+        order_id=entry_order_id, payload={"note": request.note},
+    )
+    return {"resolved": entry_order_id, "symbol": pos.get("symbol"), **result}
 
 
 @app.get("/paper/sessions")
@@ -1005,118 +1070,12 @@ def get_paper_session_trades(session_key: str):
 # ── Daily Picks ───────────────────────────────────────────────────────────────
 
 # Tiered watchlist — priority order for intraday scalp selection
-_WATCHLIST_TIERS: list[dict] = [
-    # Tier S — trade every day (highest priority)
-    {"symbol": "NVDA",  "tier": "S", "tier_weight": 4},
-    {"symbol": "AMD",   "tier": "S", "tier_weight": 4},
-    {"symbol": "PLTR",  "tier": "S", "tier_weight": 4},
-    {"symbol": "TSLA",  "tier": "S", "tier_weight": 4},
-    {"symbol": "MARA",  "tier": "S", "tier_weight": 4},
-    # Tier A — trade on strong setup
-    {"symbol": "SOFI",  "tier": "A", "tier_weight": 3},
-    {"symbol": "AFRM",  "tier": "A", "tier_weight": 3},
-    {"symbol": "HOOD",  "tier": "A", "tier_weight": 3},
-    {"symbol": "RKLB",  "tier": "A", "tier_weight": 3},
-    {"symbol": "SOUN",  "tier": "A", "tier_weight": 3},
-    {"symbol": "ACHR",  "tier": "A", "tier_weight": 3},
-    {"symbol": "CRDO",  "tier": "A", "tier_weight": 3},
-    {"symbol": "SMCI",  "tier": "A", "tier_weight": 3},
-    {"symbol": "UBER",  "tier": "A", "tier_weight": 3},
-    # Tier B — trade on catalyst/news
-    {"symbol": "NET",   "tier": "B", "tier_weight": 2},
-    {"symbol": "DELL",  "tier": "B", "tier_weight": 2},
-    {"symbol": "IONQ",  "tier": "B", "tier_weight": 2},
-    {"symbol": "BBAI",  "tier": "B", "tier_weight": 2},
-    {"symbol": "SNAP",  "tier": "B", "tier_weight": 2},
-    {"symbol": "LYFT",  "tier": "B", "tier_weight": 2},
-    {"symbol": "DKNG",  "tier": "B", "tier_weight": 2},
-    {"symbol": "IREN",  "tier": "B", "tier_weight": 2},
-    {"symbol": "CLSK",  "tier": "B", "tier_weight": 2},
-    {"symbol": "HIMS",  "tier": "B", "tier_weight": 2},
-    # Tier C — trade on earnings week only
-    {"symbol": "PATH",  "tier": "C", "tier_weight": 1},
-    {"symbol": "GTLB",  "tier": "C", "tier_weight": 1},
-    {"symbol": "TWLO",  "tier": "C", "tier_weight": 1},
-    {"symbol": "CELH",  "tier": "C", "tier_weight": 1},
-    {"symbol": "LUNR",  "tier": "C", "tier_weight": 1},
-    {"symbol": "RXRX",  "tier": "C", "tier_weight": 1},
-    {"symbol": "OSCR",  "tier": "C", "tier_weight": 1},
-    {"symbol": "JOBY",  "tier": "C", "tier_weight": 1},
-    {"symbol": "RIVN",  "tier": "C", "tier_weight": 1},
-]
-
-# Tier is a hand-made preference used only as a ranking tie-breaker. Labels are
-# deliberately neutral: they are not claims about today's news or earnings.
-_TIER_LABELS = {
-    "S": "Priority 1",
-    "A": "Priority 2",
-    "B": "Priority 3",
-    "C": "Priority 4",
-}
-
-
-def _download_bars(symbols: list[str], *, period: str, interval: str) -> dict:
-    """One batched yfinance download, split per symbol (naive ET index)."""
-    import yfinance as yf
-    if not symbols:
-        return {}
-    # Yahoo writes share classes with a dash (BRK-B); Alpaca/Tradier use a dot
-    yf_syms = {s.replace(".", "-"): s for s in symbols}
-    try:
-        df = yf.download(
-            list(yf_syms), period=period, interval=interval, group_by="ticker",
-            auto_adjust=False, progress=False, threads=True,
-        )
-    except Exception:
-        logger.exception("yfinance download failed (%s, %s)", period, interval)
-        return {}
-    return {yf_syms[k]: v for k, v in daily_picks.split_by_symbol(df, list(yf_syms)).items()}
-
-
-# Bar cache: history for completed sessions doesn't change during the day, so
-# each symbol's daily bars and prior-day 5-min bars are downloaded once per
-# ET day (daily bars again once after the close). Only today's 5-min bars are
-# fetched on every refresh. Keeps refreshes fast with a changing universe.
-_bar_cache: dict[tuple[str, str], tuple[tuple, pd.DataFrame]] = {}
-_bar_cache_lock = threading.Lock()
-
-
-def _cached_bars(symbols: list[str], *, period: str, interval: str, stamp: tuple,
-                 transform=None) -> dict:
-    with _bar_cache_lock:
-        missing = [s for s in symbols
-                   if (s, interval) not in _bar_cache or _bar_cache[(s, interval)][0] != stamp]
-    if missing:
-        fresh = _download_bars(missing, period=period, interval=interval)
-        with _bar_cache_lock:
-            for s, frame in fresh.items():
-                _bar_cache[(s, interval)] = (stamp, transform(frame) if transform else frame)
-    with _bar_cache_lock:
-        return {s: _bar_cache[(s, interval)][1] for s in symbols
-                if (s, interval) in _bar_cache and _bar_cache[(s, interval)][0] == stamp}
-
-
-def _daily_bars(symbols: list[str], now: datetime, phase: str) -> dict:
-    # Re-download once after the close so today's finished session is included
-    return _cached_bars(symbols, period="3mo", interval="1d",
-                        stamp=(now.date(), phase == "closed"))
-
-
-def _intraday_bars(symbols: list[str], now: datetime) -> dict:
-    """Prior sessions' 5-min bars (cached for the day) + today's bars (fresh)."""
-    today = now.date()
-    history = _cached_bars(
-        symbols, period="1mo", interval="5m", stamp=(today,),
-        transform=lambda f: f[pd.to_datetime(f.index).date < today],
-    )
-    todays = _download_bars(symbols, period="1d", interval="5m")
-    out = {}
-    for s in symbols:
-        parts = [f for f in (history.get(s), todays.get(s)) if f is not None and not f.empty]
-        if parts:
-            out[s] = pd.concat(parts)
-    return out
-
+# ── Daily Picks ───────────────────────────────────────────────────────────────
+# The whole pipeline lives in api/picks_service.py and is shared with
+# AutoPilot's "daily_picks" strategy, so the page and any order use the same
+# data and rules.
+_WATCHLIST_TIERS = picks_service.WATCHLIST_TIERS
+_TIER_LABELS = picks_service.TIER_LABELS
 
 _alpaca_client = None
 _alpaca_checked = False
@@ -1132,16 +1091,6 @@ def _alpaca():
     return _alpaca_client
 
 
-def _batch_quotes(market, symbols: list[str], chunk: int = 150) -> dict:
-    quotes: dict = {}
-    for i in range(0, len(symbols), chunk):
-        try:
-            quotes.update(market.fetch_batch_quotes(symbols[i:i + chunk]))
-        except Exception:
-            logger.exception("quote fetch failed for %d symbols", len(symbols[i:i + chunk]))
-    return quotes
-
-
 @app.get("/picks/daily")
 def get_daily_picks(
     max_picks: int = Query(default=5, ge=1, le=10),
@@ -1150,139 +1099,20 @@ def get_daily_picks(
     min_picks: int = Query(default=3, ge=1, le=10),
     min_rvol: float = Query(default=daily_picks.MIN_RVOL_OPEN, ge=0.0, le=10.0),
     source: Literal["auto", "alpaca", "yahoo", "watchlist"] = Query(default="auto"),
+    risk_dollars: float = Query(default=daily_picks.DEFAULT_RISK_DOLLARS, ge=1.0, le=10_000.0),
 ):
     """
-    Find today's in-play stocks and rank them (see api/universe.py and
-    api/daily_picks.py).
-
-    1. Discover: Alpaca most-actives + movers (15-min delayed on the free plan),
-       falling back to Yahoo's screener, then the fixed watchlist.
-    2. Pre-filter on real-time Tradier quotes: common stock only, price limits,
-       fresh last trade, real dollar volume today; keep the most active.
-    3. Validate and rank: enough history, true ATR, dollar volume, spread and
-       same-time RVOL; ranked by today's activity, tier only breaks ties.
-    Fewer than `min_picks` — even zero — is a valid answer.
+    One consistent snapshot: `setups` (setup_detected) and `watchlist` (other
+    eligible names by RVOL), each with a plan built from the same data.
+    See api/picks_service.py. Fewer than `min_picks` — even zero — is valid.
     """
-    market = _market_provider()
-    tier_map = {row["symbol"]: row for row in _WATCHLIST_TIERS}
-    now = datetime.now(daily_picks.ET)
-    phase = daily_picks.session_phase(now)
-
-    disc = universe.discover(_alpaca(), _WATCHLIST_TIERS, now, source)
-    quotes = _batch_quotes(market, list(disc.symbols))
-    # Pre-market: Tradier's 'last' may not include pre-market trades — use the
-    # latest IEX trade the gapper scan found
-    for sym, price in disc.prices.items():
-        if sym in quotes:
-            quotes[sym] = {**quotes[sym], "last": price}
-    candidates, prefilter_reasons = universe.prefilter(
-        disc, quotes, phase=phase, max_price=max_price, min_price=min_price,
+    snap = picks_service.build_snapshot(
+        market=_market_provider(), alpaca=_alpaca(), max_picks=max_picks, max_price=max_price,
+        min_price=min_price, min_rvol=min_rvol, source=source, risk_dollars=risk_dollars,
     )
-
-    daily_bars = _daily_bars(candidates, now, phase)
-    intraday_bars = _intraday_bars(candidates, now) if phase == "open" else {}
-
-    eligible, excluded = [], []
-    for sym in candidates:
-        meta = tier_map.get(sym, {"tier": None, "tier_weight": 0})
-        row = daily_picks.evaluate_symbol(
-            symbol=sym,
-            tier=meta["tier"],
-            tier_weight=meta["tier_weight"],
-            quote=quotes.get(sym),
-            daily=daily_bars.get(sym),
-            intraday=intraday_bars.get(sym),
-            now=now,
-            max_price=max_price,
-            min_price=min_price,
-            min_rvol=min_rvol,
-        )
-        if row["eligible"]:
-            eligible.append(row)
-        else:
-            excluded.append({"symbol": sym, "reason": row["reason"]})
-
-    picks = daily_picks.rank(eligible)[:max_picks]
-    for p in picks:
-        p.pop("eligible", None)
-        p.pop("reason", None)
-        p["tier_label"] = _TIER_LABELS.get(p["tier"]) if p["tier"] else None
-        p["sources"] = disc.symbols.get(p["symbol"], [])
-        p["score"] = p["rank_value"]
-
-    # Verified context for the selected names (does not affect ranking)
-    news_sources = _enrich_picks_with_news(picks, now)
-    _flag_earnings(picks)
-
-    return {
-        "picks":          picks,
-        "pick_count":     len(picks),
-        "below_min_picks": len(picks) < min_picks,
-        "phase":          phase,
-        "rank_basis":     picks[0]["rank_basis"] if picks else None,
-        "universe": {
-            "source":       disc.source,
-            "as_of":        disc.as_of,
-            "note":         disc.note,
-            "discovered":   len(disc.symbols),
-            "candidates":   len(candidates),
-            "prefiltered_out": dict(prefilter_reasons.most_common()),
-        },
-        "news_sources":   news_sources,
-        "excluded_count": len(excluded),
-        "excluded":       excluded,
-        "max_price":      max_price,
-        "timestamp":      datetime.now(timezone.utc).isoformat(),
-    }
-
-
-def _flag_earnings(picks: list[dict]) -> None:
-    """Attach a verified earnings-within-3-days flag (yfinance calendar, cached daily)."""
-    if not picks:
-        return
-    from api.autotrader import _fetch_symbol_meta
-    with ThreadPoolExecutor(max_workers=len(picks)) as ex:
-        futures = {ex.submit(_fetch_symbol_meta, p["symbol"]): p for p in picks}
-        for future in as_completed(futures):
-            pick = futures[future]
-            try:
-                pick["earnings_within_3d"] = bool(future.result().get("earnings_blackout"))
-            except Exception:
-                pick["earnings_within_3d"] = None
-
-
-def _enrich_picks_with_news(picks: list[dict], now: datetime | None = None) -> dict:
-    """Attach SEC filings (verified catalysts) and headlines to each pick.
-
-    Returns {"headlines": [providers used], "filings": "sec" | None} for the
-    response. See api/news.py for the provider order.
-    """
-    if not picks:
-        return {"headlines": [], "filings": None}
-    now = now or datetime.now(daily_picks.ET)
-    since = news.default_since(now)
-    providers = news.headline_providers(_alpaca())
-    used: set[str] = set()
-    edgar_ok = True
-
-    def for_pick(pick: dict) -> None:
-        nonlocal edgar_ok
-        items, provider = news.first_headlines(pick["symbol"], since, providers)
-        pick["news"] = items
-        pick["news_provider"] = provider
-        if provider:
-            used.add(provider)
-        try:
-            pick["filings"] = news.edgar().current_reports(pick["symbol"], since)[:3]
-        except Exception as exc:
-            logger.warning("EDGAR lookup failed for %s: %s", pick["symbol"], exc)
-            pick["filings"] = []
-            edgar_ok = False
-        news.summarize(pick)
-
-    with ThreadPoolExecutor(max_workers=len(picks)) as ex:
-        list(ex.map(for_pick, picks))
-    return {"headlines": sorted(used), "filings": "sec" if edgar_ok else None}
+    snap["below_min_picks"] = snap["pick_count"] < min_picks
+    snap["timestamp"] = datetime.now(timezone.utc).isoformat()
+    return snap
 
 
 @app.get("/picks/plan")
@@ -1292,180 +1122,15 @@ def get_trade_plans(
                                       description="$ per share; default 2× the stop"),
     stop_loss: float | None = Query(default=None, ge=0.02, le=10.0,
                                     description="$ per share; default 0.25× ATR"),
-    risk_dollars: float = Query(default=daily_picks.DEFAULT_RISK_DOLLARS, ge=1.0, le=10_000.0,
-                                description="$ lost if the stop is hit; sets share count"),
+    risk_dollars: float = Query(default=daily_picks.DEFAULT_RISK_DOLLARS, ge=1.0, le=10_000.0),
 ):
-    """
-    Intraday trade plan per symbol:
-    - Last completed session's high / low / close and true-range ATR
-    - Current price and gap
-    - VWAP: live session VWAP once the market is open; before that a clearly
-      labelled estimate
-    - Entry, stop and target scaled to the stock's ATR, with share count sized
-      so a stop-out loses about `risk_dollars`
-    """
-    import math
+    """Plans for explicit symbols, built exactly as /picks/daily builds them.
+    (The Daily Picks page now gets plans inside /picks/daily.)"""
     sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
-    if not sym_list:
-        return {"plans": [], "timestamp": datetime.now(timezone.utc).isoformat()}
-
-    market = _market_provider()
-    now = datetime.now(daily_picks.ET)
-    phase = daily_picks.session_phase(now)
-
-    try:
-        quotes = market.fetch_batch_quotes(sym_list)
-    except Exception:
-        logger.exception("/picks/plan: quote fetch failed")
-        quotes = {}
-
-    daily_bars = _download_bars(sym_list, period="3mo", interval="1d")
-    intraday_bars = _download_bars(sym_list, period="1d", interval="5m") if phase == "open" else {}
-
-    plans = []
-    for sym in sym_list:
-        try:
-            # Last completed session — never today's unfinished bar
-            hist = daily_picks.completed_sessions(daily_bars.get(sym), now)
-            if len(hist) < 2:
-                plans.append({"symbol": sym, "error": "insufficient history"})
-                continue
-            atr = daily_picks.true_atr(hist)
-            if atr is None:
-                plans.append({"symbol": sym, "error": "not enough history for ATR"})
-                continue
-
-            prev          = hist.iloc[-1]
-            prev_date     = pd.to_datetime(hist.index[-1]).date().isoformat()
-            prev_high     = round(float(prev["High"]),  2)
-            prev_low      = round(float(prev["Low"]),   2)
-            prev_close    = round(float(prev["Close"]), 2)
-            prev_volume   = int(prev["Volume"])
-            avg_volume_10 = int(hist["Volume"].tail(10).mean())
-            atr           = round(atr, 2)
-
-            # ── Current price from live quote ─────────────────────────────────
-            q          = daily_picks.normalize_quote(quotes.get(sym))
-            pm_price   = q["last"] or prev_close
-            pm_bid     = q["bid"] or pm_price
-            pm_ask     = q["ask"] or pm_price
-            pm_volume  = int(q["volume"])
-            pm_high    = round(max(pm_price, pm_ask), 2)
-            pm_low     = round(min(pm_price, pm_bid), 2)
-
-            gap_pct = round((pm_price - prev_close) / prev_close * 100, 2) if prev_close else 0
-            gap_dir = "up" if gap_pct > 0.3 else "down" if gap_pct < -0.3 else "flat"
-
-            # ── VWAP: live once the session has bars, otherwise an estimate ───
-            live_vwap = daily_picks.session_vwap(intraday_bars.get(sym), now)
-            if live_vwap is not None:
-                vwap_estimate = round(live_vwap, 2)
-                vwap_source = "live"
-            else:
-                typical_prev  = (prev_high + prev_low + prev_close) / 3
-                vwap_estimate = round(typical_prev + (pm_price - prev_close) * 0.3, 2)
-                vwap_source = "estimate"
-            vwap_buffer    = round(max(atr * 0.08, 0.02), 2)
-            vwap_zone_low  = round(vwap_estimate - vwap_buffer, 2)
-            vwap_zone_high = round(vwap_estimate + vwap_buffer, 2)
-
-            # ── Entry: VWAP pullback, rounded to $0.05 ────────────────────────
-            direction = "long" if pm_price >= vwap_estimate else "short"
-            raw_entry = vwap_zone_low if direction == "long" else vwap_zone_high
-            entry_price = round(math.floor(raw_entry / 0.05) * 0.05, 2)
-
-            # ── Stop / target scaled to ATR; size by dollar risk ──────────────
-            stop_d, target_d = daily_picks.atr_stop_target(atr, stop_loss, target_gain)
-            quantity = daily_picks.risk_sized_quantity(stop_d, risk_dollars)
-            target = round(entry_price + target_d, 2) if direction == "long" else round(entry_price - target_d, 2)
-            stop   = round(entry_price - stop_d,   2) if direction == "long" else round(entry_price + stop_d, 2)
-            rr_ratio = round(target_d / stop_d, 1)
-
-            def nearby_rounds(price, count=3):
-                base = math.floor(price)
-                levels = sorted(set(
-                    [round(base + i * 0.5, 2) for i in range(-count * 2, count * 2 + 1)]
-                ))
-                return [l for l in levels if abs(l - price) <= count * 0.5]
-
-            key_levels = sorted(set([
-                prev_high, prev_low, prev_close,
-                vwap_zone_low, vwap_zone_high,
-                *nearby_rounds(entry_price, 2),
-            ]))
-
-            # ── Execution notes ───────────────────────────────────────────────
-            notes = []
-            if vwap_source == "estimate":
-                notes.append("VWAP is an ESTIMATE until the market opens — re-check entry against live VWAP after 9:30")
-            if abs(gap_pct) > 2:
-                notes.append(f"Large {gap_dir} gap ({gap_pct:+.1f}%) — wait for gap fill or continuation confirmation")
-            if pm_volume > avg_volume_10 * 0.3:
-                notes.append(f"Volume so far {pm_volume:,} is elevated — catalyst may be present")
-            if atr < 0.50:
-                notes.append("ATR under $0.50 — stock may be too quiet for scalping today")
-            if direction == "long":
-                notes.append(f"Price ${pm_price:.2f} is above VWAP zone — wait for pullback to ${entry_price:.2f}")
-                notes.append(f"Entry signal: candle rejection / bounce at ${entry_price:.2f}–${vwap_zone_low:.2f} with slowing volume")
-            else:
-                notes.append(f"Price ${pm_price:.2f} is below VWAP zone — wait for failed bounce at ${entry_price:.2f}")
-                notes.append(f"Entry signal: rejection at ${vwap_zone_high:.2f} with volume drying up")
-            notes.append("Do NOT trade 9:30–9:45 — watch direction and volume first")
-            notes.append(f"Max loss on this trade: ${stop_d * quantity:.0f} ({quantity} shares × ${stop_d:.2f} stop)")
-
-            plans.append({
-                "symbol":         sym,
-                "direction":      direction,
-                "gap_pct":        gap_pct,
-                "gap_dir":        gap_dir,
-                "phase":          phase,
-
-                # Last completed session
-                "prev_date":      prev_date,
-                "prev_high":      prev_high,
-                "prev_low":       prev_low,
-                "prev_close":     prev_close,
-                "prev_volume":    prev_volume,
-                "avg_volume_10d": avg_volume_10,
-                "atr":            atr,
-
-                # Current
-                "pm_price":       round(pm_price, 2),
-                "pm_high":        pm_high,
-                "pm_low":         pm_low,
-                "pm_volume":      pm_volume,
-
-                # VWAP zone
-                "vwap_estimate":  vwap_estimate,
-                "vwap_source":    vwap_source,
-                "vwap_zone_low":  vwap_zone_low,
-                "vwap_zone_high": vwap_zone_high,
-
-                # Trade levels
-                "entry_price":    entry_price,
-                "target_price":   target,
-                "stop_price":     stop,
-                "target_gain":    target_d,
-                "stop_loss":      stop_d,
-                "rr_ratio":       rr_ratio,
-                "quantity":       quantity,
-                "risk_dollars":   risk_dollars,
-                "max_gain":       round(target_d * quantity, 2),
-                "max_loss":       round(stop_d * quantity, 2),
-
-                "key_levels":     key_levels,
-                "notes":          notes,
-            })
-
-        except Exception as exc:
-            logger.exception("/picks/plan: failed for %s", sym)
-            plans.append({"symbol": sym, "error": str(exc)})
-
-    return {
-        "plans":     plans,
-        "phase":     phase,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
+    plans = picks_service.plans_for(sym_list, market=_market_provider(), alpaca=_alpaca(),
+                                    risk_dollars=risk_dollars, stop_loss=stop_loss,
+                                    target_gain=target_gain) if sym_list else []
+    return {"plans": plans, "timestamp": datetime.now(timezone.utc).isoformat()}
 
 
 # ── Screener ──────────────────────────────────────────────────────────────────

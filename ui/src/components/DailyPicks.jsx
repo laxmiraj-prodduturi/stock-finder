@@ -3,6 +3,16 @@ import { useEffect, useState, useCallback } from 'react'
 const TIER_COLOR = { S: '#ff4d4d', A: '#ff9500', B: '#ffd60a', C: '#34c759' }
 const TIER_BG    = { S: 'rgba(255,77,77,0.12)', A: 'rgba(255,149,0,0.12)', B: 'rgba(255,214,10,0.12)', C: 'rgba(52,199,89,0.12)' }
 
+// Chart-state labels. These describe the chart; they are not trade signals.
+const STATE_STYLE = {
+  setup_detected: { label: 'SETUP DETECTED', color: '#ffb340' },
+  forming:        { label: 'FORMING',        color: '#6ec6ff' },
+  extended:       { label: 'EXTENDED',       color: 'var(--muted)' },
+  no_setup:       { label: 'NO SETUP',       color: 'var(--muted)' },
+  premarket:      { label: 'PRE-MARKET',     color: '#6ec6ff' },
+}
+const SETUP_NAME = { orb_breakout: 'Opening-range breakout', vwap_pullback: 'VWAP pullback' }
+
 function fmt(n, d = 2) {
   const v = Number(n)
   return Number.isFinite(v) ? v.toFixed(d) : '—'
@@ -160,6 +170,10 @@ function TradePlan({ plan, loading }) {
             { label: 'Target (limit)',  val: `$${fmt(plan.target_price)}`, color: 'var(--green)' },
             { label: 'Stop (auto)',     val: `$${fmt(plan.stop_price)}`,   color: 'var(--red)' },
             { label: 'R:R ratio',       val: `1:${fmt(plan.rr_ratio, 1)}`, color: 'var(--yellow)' },
+            ...(plan.max_entry != null
+              ? [{ label: "Don't chase past", val: `$${fmt(plan.max_entry)}`, color: 'var(--muted)' }]
+              : []),
+            ...(plan.entry_type ? [{ label: 'Entry', val: plan.entry_type, color: 'var(--muted)' }] : []),
           ].map(r => (
             <div key={r.label} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 12 }}>
               <span style={{ color: 'var(--muted)' }}>{r.label}</span>
@@ -296,14 +310,12 @@ function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
               </span>
             )
           })}
-          {pick.status === 'watch' && (
-            <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4,
-              color: '#6ec6ff', border: '1px solid #6ec6ff' }}>WATCH</span>
-          )}
-          {pick.status === 'actionable' && (
-            <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4,
-              color: 'var(--green)', border: '1px solid var(--green)' }}>
-              ACTIONABLE {pick.setup?.direction === 'short' ? '▼' : '▲'}
+          {STATE_STYLE[pick.status] && (
+            <span title="Describes the chart. The backtest found no proven edge in trading these states."
+              style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4,
+                color: STATE_STYLE[pick.status].color, border: `1px solid ${STATE_STYLE[pick.status].color}` }}>
+              {STATE_STYLE[pick.status].label}
+              {pick.setup?.direction ? (pick.setup.direction === 'short' ? ' ▼' : ' ▲') : ''}
             </span>
           )}
           {pick.earnings_within_3d && (
@@ -349,10 +361,9 @@ function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
 
         {pick.setup?.reason && (
           <div style={{ marginTop: 8, fontSize: 12,
-            color: pick.status === 'actionable' ? 'var(--green)' : 'var(--muted)' }}>
-            {pick.status === 'actionable'
-              ? `${pick.setup.setup === 'orb_breakout' ? 'Opening-range breakout' : 'VWAP pullback'}: ${pick.setup.reason}`
-              : `Waiting: ${pick.setup.reason}`}
+            color: pick.status === 'setup_detected' ? '#ffb340' : 'var(--muted)' }}>
+            {pick.setup.setup ? `${SETUP_NAME[pick.setup.setup]}: ` : ''}{pick.setup.reason}
+            {pick.setup.bar && <span style={{ color: 'var(--muted)' }}> · as of the {pick.setup.bar} bar</span>}
           </div>
         )}
 
@@ -380,9 +391,6 @@ export default function DailyPicks() {
   const [lastFetch, setLastFetch] = useState(null)
   const [copied, setCopied]       = useState(false)
 
-  // Plans: symbol → plan object
-  const [plans, setPlans]           = useState({})
-  const [plansLoading, setPlansLoading] = useState(false)
   const [expandedSym, setExpandedSym]   = useState(null)
 
   const fetchPicks = useCallback(async () => {
@@ -394,31 +402,12 @@ export default function DailyPicks() {
       const d = await r.json()
       setData(d)
       setLastFetch(new Date())
-      // Automatically fetch plans for all picks
-      fetchPlans(d.picks.map(p => p.symbol))
     } catch (e) {
       setError(e.message)
     } finally {
       setLoading(false)
     }
   }, [maxPrice, maxPicks])
-
-  async function fetchPlans(symbols) {
-    if (!symbols.length) return
-    setPlansLoading(true)
-    try {
-      const r = await window.fetch(`/picks/plan?symbols=${symbols.join(',')}`)
-      if (!r.ok) throw new Error(`HTTP ${r.status}`)
-      const d = await r.json()
-      const map = {}
-      for (const p of d.plans) map[p.symbol] = p
-      setPlans(map)
-    } catch (e) {
-      console.error('Plan fetch failed:', e)
-    } finally {
-      setPlansLoading(false)
-    }
-  }
 
   useEffect(() => { fetchPicks() }, [fetchPicks])
 
@@ -507,23 +496,39 @@ export default function DailyPicks() {
               Universe: <strong style={{ color: '#fff' }}>
                 {({ alpaca: 'Alpaca screener', yahoo: 'Yahoo screener', watchlist: 'fixed watchlist' })[data.universe.source]}
               </strong>
-              {data.universe.as_of && data.universe.source === 'alpaca' && (
-                <> as of {new Date(data.universe.as_of).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} (15-min delayed)</>
+              {data.universe.as_of && (
+                <> as of {new Date(data.universe.as_of).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  {data.universe.age_seconds != null && <> ({Math.round(data.universe.age_seconds / 60)} min old)</>}
+                </>
               )}
               {' · '}{data.universe.discovered} found → {data.universe.candidates} candidates → {data.pick_count} picks
               {data.news_sources && (
                 <> · news: {[data.news_sources.filings && 'SEC filings', ...(data.news_sources.headlines || [])]
                   .filter(Boolean).join(' + ') || 'none'}</>
               )}
+              {data.snapshot_at && (
+                <> · snapshot {new Date(data.snapshot_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</>
+              )}
+              {data.universe.stale && (
+                <div style={{ color: 'var(--yellow)', marginTop: 4 }}>
+                  Screener data is over 20 minutes old — discovery may be missing new movers.
+                </div>
+              )}
               {data.universe.note && (
                 <div style={{ color: 'var(--yellow)', marginTop: 4 }}>{data.universe.note}</div>
+              )}
+              {(data.warnings || []).map(w => (
+                <div key={w} style={{ color: 'var(--yellow)', marginTop: 4 }}>{w}</div>
+              ))}
+              {data.news_sources?.filings_unavailable && (
+                <div style={{ marginTop: 4 }}>SEC filings off: {data.news_sources.filings_unavailable}</div>
               )}
             </div>
           )}
           {data.phase === 'premarket' && (
             <div style={{ padding: '10px 14px', marginBottom: 12, borderRadius: 8, fontSize: 13,
               background: 'rgba(110,198,255,0.08)', border: '1px solid rgba(110,198,255,0.35)', color: '#6ec6ff' }}>
-              Pre-market watchlist — ranked by overnight gap vs ATR. Nothing is actionable until the open confirms it.
+              Pre-market watchlist — ranked by overnight gap vs ATR. No setups exist until the open.
             </div>
           )}
           {data.picks.length === 0 && (
@@ -532,19 +537,36 @@ export default function DailyPicks() {
               No stocks meet today's criteria. That's a valid answer — see the excluded list for why.
             </div>
           )}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
-            {data.picks.map((pick, i) => (
-              <PickCard
-                key={pick.symbol}
-                pick={pick}
-                rank={i + 1}
-                plan={plans[pick.symbol]}
-                planLoading={plansLoading && !plans[pick.symbol]}
-                expanded={expandedSym === pick.symbol}
-                onExpand={() => toggleExpand(pick.symbol)}
-              />
-            ))}
-          </div>
+          {[
+            { key: 'setups', title: 'Setups detected', sub: 'chart setups on today\'s 5-min bars, ranked by RVOL',
+              items: data.setups || [] },
+            { key: 'watchlist', title: 'Watchlist', sub: `ranked by ${data.rank_basis || 'activity'}`,
+              items: data.watchlist || [] },
+          ].filter(sec => sec.items.length > 0 || sec.key === 'setups').map(sec => (
+            <div key={sec.key} style={{ marginBottom: 16 }}>
+              <div style={{ fontSize: 13, color: '#fff', fontWeight: 700, margin: '4px 0 8px' }}>
+                {sec.title} <span style={{ color: 'var(--muted)', fontWeight: 400 }}>({sec.items.length}) · {sec.sub}</span>
+              </div>
+              {sec.items.length === 0 && (
+                <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 8 }}>
+                  {data.phase === 'open' ? 'No setup detected right now.' : 'Setups are only detected during market hours.'}
+                </div>
+              )}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {sec.items.map((pick, i) => (
+                  <PickCard
+                    key={pick.symbol}
+                    pick={pick}
+                    rank={i + 1}
+                    plan={pick.plan}
+                    planLoading={false}
+                    expanded={expandedSym === pick.symbol}
+                    onExpand={() => toggleExpand(pick.symbol)}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
 
           {/* Copy bar */}
           <div style={{

@@ -429,6 +429,8 @@ class PaperBroker:
     # ── Serializers ───────────────────────────────────────────────────────────
 
     def _serialize_order(self, order: dict) -> dict:
+        filled = order["status"] == "filled"
+        executed = order["quantity"] if filled else int(order.get("exec_quantity") or 0)
         return {
             "id":              order["id"],
             "symbol":          order["symbol"],
@@ -439,6 +441,9 @@ class PaperBroker:
             "stop":            float(order["stop"])  if order.get("stop")  else None,
             "status":          order["status"],
             "avg_fill_price":  float(order["avg_fill_price"]) if order.get("avg_fill_price") else None,
+            "exec_quantity":   executed,
+            "remaining_quantity": max(0, order["quantity"] - executed),
+            "last_fill_quantity": executed if filled else int(order.get("last_fill_quantity") or 0),
             "tag":             order.get("tag"),
             "class":           order.get("class", "equity"),
         }

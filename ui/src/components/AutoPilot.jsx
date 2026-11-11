@@ -260,6 +260,9 @@ function JournalFeed({ events }) {
 
 function StartForm({ onStart, loading }) {
   const [form, setForm] = useState({
+    strategy: 'scalp',
+    risk_dollars: 50,
+    last_entry: '15:00',
     symbols: '',
     quantity: 100,
     min_scalp_score: 70,
@@ -278,13 +281,18 @@ function StartForm({ onStart, loading }) {
 
   function handleSubmit(e) {
     e.preventDefault()
+    const picks = form.strategy === 'daily_picks'
     const symbols = form.symbols
       .split(/[\s,]+/)
       .map(s => s.trim().toUpperCase())
       .filter(Boolean)
-    if (!symbols.length) return alert('Enter at least one symbol')
+    if (!picks && !symbols.length) return alert('Enter at least one symbol')
+    if (picks && !form.paper_mode) return alert('Daily Picks strategy is paper-only until it passes forward testing')
     onStart({
-      symbols,
+      strategy: form.strategy,
+      risk_dollars: Number(form.risk_dollars),
+      last_entry: form.last_entry,
+      symbols: picks ? null : symbols,
       quantity: Number(form.quantity),
       min_scalp_score: Number(form.min_scalp_score),
       scan_interval: Number(form.scan_interval),
@@ -329,6 +337,26 @@ function StartForm({ onStart, loading }) {
       </div>
 
       <div className="form-row" style={{ marginTop: 16 }}>
+        <div className="form-group" style={{ minWidth: 200 }}>
+          <label>Strategy</label>
+          <select value={form.strategy} onChange={e => set('strategy', e.target.value)}>
+            <option value="scalp">Scalp (fixed symbol list)</option>
+            <option value="daily_picks">Daily Picks setups (paper only)</option>
+          </select>
+        </div>
+        {form.strategy === 'daily_picks' ? (
+          <>
+            <div className="form-group">
+              <label>$ Risk per Trade</label>
+              <input type="number" value={form.risk_dollars} min={1} max={5000}
+                onChange={e => set('risk_dollars', e.target.value)} />
+            </div>
+            <div className="form-group">
+              <label>No New Entries After (ET)</label>
+              <input type="time" value={form.last_entry} onChange={e => set('last_entry', e.target.value)} />
+            </div>
+          </>
+        ) : (
         <div className="form-group" style={{ flex: 2, minWidth: 240 }}>
           <label>Symbols (space or comma separated)</label>
           <input
@@ -338,6 +366,7 @@ function StartForm({ onStart, loading }) {
             onChange={e => set('symbols', e.target.value)}
           />
         </div>
+        )}
         <div className="form-group">
           <label>Shares per Trade</label>
           <input type="number" value={form.quantity} min={1} max={1000} onChange={e => set('quantity', e.target.value)} />
@@ -554,6 +583,45 @@ function PaperStats({ stats }) {
   )
 }
 
+function AttentionPanel({ positions, onResolve }) {
+  const [confirming, setConfirming] = useState(null)
+  if (!positions?.length) return null
+  return (
+    <div className="ap-section" style={{ padding: '10px 16px', border: '1px solid var(--red)' }}>
+      <div className="ap-section-title" style={{ marginBottom: 6, color: 'var(--red)' }}>
+        Needs attention — new entries are halted
+      </div>
+      <div style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 10 }}>
+        AutoPilot could not confirm what happened to an order for these positions, so it will not send
+        more orders for them. Check each one at the broker (still held? exit order working?), fix it
+        there, then mark it resolved. Resolving sends no orders.
+      </div>
+      {positions.map(p => (
+        <div key={p.entry_order_id} style={{
+          display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+          padding: '6px 0', borderTop: '1px solid var(--border)', fontSize: 13,
+        }}>
+          <span style={{ fontWeight: 700 }}>{p.symbol}</span>
+          <span style={{ color: 'var(--muted)' }}>
+            {p.side} {p.filled_quantity || p.quantity}{p.fill_price ? ` @ ${p.fill_price}` : ''}
+          </span>
+          <span style={{ color: 'var(--red)', flex: 1, minWidth: 200 }}>{p.last_error || 'Unconfirmed order state'}</span>
+          {confirming === p.entry_order_id ? (
+            <>
+              <button className="ap-btn ap-btn--danger" onClick={() => { setConfirming(null); onResolve(p.entry_order_id, 'resolved from UI') }}>
+                Yes, handled at broker
+              </button>
+              <button className="ap-btn ap-btn--ghost" onClick={() => setConfirming(null)}>Cancel</button>
+            </>
+          ) : (
+            <button className="ap-btn ap-btn--muted" onClick={() => setConfirming(p.entry_order_id)}>Mark resolved</button>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function CooldownPanel({ cooldowns, cooldownMinutes }) {
   const entries = Object.entries(cooldowns || {})
   if (!entries.length) return null
@@ -607,7 +675,25 @@ function SessionHeader({ status, onStop, loading }) {
               <span className="ap-paper-badge" style={{ background: 'var(--yellow)', color: '#000' }}>⏸ LUNCH</span>
             )}
           </div>
-          {status.running && (
+          {status.running && status.strategy === 'daily_picks' && (
+            <div className="ap-header-config">
+              Strategy: <strong>Daily Picks setups</strong> (same snapshot as the Daily Picks page) &nbsp;|&nbsp;
+              Session {status.session_start}–{status.session_end} ET &nbsp;|&nbsp;
+              fixed stop/target from each plan
+              {status.last_picks_snapshot && (
+                <div style={{ marginTop: 6 }}>
+                  Last snapshot {status.last_picks_snapshot.snapshot_at?.slice(11, 19)} ({status.last_picks_snapshot.phase},
+                  {' '}{status.last_picks_snapshot.universe}) · setups: {status.last_picks_snapshot.setups.join(', ') || 'none'}
+                  {(status.last_picks_snapshot.decisions || []).map(d => (
+                    <div key={d.symbol} style={{ color: d.decision === 'entered' ? 'var(--green)' : 'var(--muted)' }}>
+                      {d.symbol}: {d.decision} — {(d.reasons || []).join('; ')}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {status.running && status.strategy !== 'daily_picks' && (
             <div className="ap-header-config">
               {status.symbols?.join(' · ')} &nbsp;|&nbsp;
               Session {status.session_start}–{status.session_end} ET &nbsp;|&nbsp;
@@ -829,7 +915,7 @@ export default function AutoPilot() {
   const {
     status, positions, risk, journal,
     loading, error, serverReady,
-    startSession, stopSession, toggleKillSwitch, refresh,
+    startSession, stopSession, toggleKillSwitch, resolveAttention, refresh,
   } = useAutoTrader()
 
   if (serverReady === false) {
@@ -857,6 +943,8 @@ export default function AutoPilot() {
       )}
 
       <SessionHeader status={status} onStop={stopSession} loading={loading} />
+
+      <AttentionPanel positions={positions.attention} onResolve={resolveAttention} />
 
       {!status.running && (
         <StartForm onStart={startSession} loading={loading} />

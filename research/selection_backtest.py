@@ -17,7 +17,7 @@ Selection methods (5 picks/day each):
 Trade rules — identical for every method; stop 0.25×ATR, target 2R, flat 15:55,
 $0.01/share slippage each side:
   plan      Daily Picks plan: limit at the VWAP zone, valid until 12:00
-  setup     enter at the next bar's open once setup_state() turns actionable
+  setup     enter at the next bar's open once setup_state() reports setup_detected
             (checked each bar 10:00–12:00)
   market    enter at 10:00 in the direction of price vs. VWAP
 
@@ -264,7 +264,7 @@ def simulate(sym, day, five, atr, rule):
             if times[k] >= ENTRY_DEADLINE:
                 return None
             st = dp.setup_state(bars.iloc[:k], atr)  # bars closed before bar k
-            if st["state"] == "actionable":
+            if st["state"] == dp.SETUP_DETECTED:
                 sgn = 1 if st["direction"] == "long" else -1
                 entry = float(bars.Open.iat[k]) + sgn * SLIP
                 return trade(bars, k, sgn, entry, atr)

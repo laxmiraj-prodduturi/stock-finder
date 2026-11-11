@@ -134,7 +134,7 @@ def test_true_atr_includes_overnight_gaps():
 
 def test_premarket_ranks_by_gap_and_is_watch_only():
     r = evaluate(quote={"last": 53.0}, now=NOW_PRE)
-    assert r["eligible"] is True and r["status"] == "watch"
+    assert r["eligible"] is True and r["status"] == "premarket"
     assert r["rvol"] is None and r["rank_basis"] == "gap / ATR"
     assert r["gap_pct"] == pytest.approx(6.0)
 
@@ -180,40 +180,139 @@ def bars_from(closes, highs=None, lows=None, vol=1000.0, start="2026-11-11 09:30
 
 
 def test_setup_waits_for_opening_range():
-    assert dp.setup_state(bars_from([10, 10.1, 10.2]), atr=1.0)["reason"] == "opening range still forming"
+    s = dp.setup_state(bars_from([10, 10.1, 10.2]), atr=1.0)
+    assert s["state"] == "forming" and s["reason"] == "opening range still forming"
 
 
-def test_fresh_orb_breakout_is_actionable():
-    s = dp.setup_state(bars_from([10.0, 10.1, 10.0, 10.05, 10.5]), atr=1.0)
-    assert s["state"] == "actionable" and s["setup"] == "orb_breakout" and s["direction"] == "long"
-    assert s["trigger"] == pytest.approx(10.2)  # opening-range high
+def vols(n, last=None, at=None):
+    v = [1000.0] * n
+    if at is not None:
+        v[at] = last
+    return v
 
 
-def test_short_orb_breakout_is_actionable():
-    s = dp.setup_state(bars_from([10.0, 9.9, 10.0, 9.95, 9.5]), atr=1.0)
-    assert s["state"] == "actionable" and s["direction"] == "short"
+def test_fresh_orb_breakout_with_volume_is_detected():
+    s = dp.setup_state(bars_from([10.0, 10.1, 10.0, 10.05, 10.4], vol=vols(5, 3000, 4)), atr=1.0)
+    assert s["state"] == "setup_detected" and s["setup"] == "orb_breakout" and s["direction"] == "long"
+    assert s["trigger"] == pytest.approx(10.2) and s["invalidation"] == pytest.approx(10.2)
 
 
-def test_extended_breakout_waits_for_pullback():
-    # Broke out 6 bars ago and kept running far above VWAP → not fresh, no pullback yet
+def test_short_orb_breakout_is_detected():
+    s = dp.setup_state(bars_from([10.0, 9.9, 10.0, 9.95, 9.6], vol=vols(5, 3000, 4)), atr=1.0)
+    assert s["state"] == "setup_detected" and s["direction"] == "short"
+
+
+def test_orb_breakout_on_light_volume_is_only_forming():
+    s = dp.setup_state(bars_from([10.0, 10.1, 10.0, 10.05, 10.4], vol=vols(5, 200, 4)), atr=1.0)
+    assert s["state"] == "forming" and "below-average volume" in s["reason"]
+
+
+def test_orb_freshness_counts_from_the_latest_rebreak():
+    # Broke out at bar 3, fell back inside at bar 5, re-broke at bar 7 → fresh again
+    closes = [10.0, 10.1, 10.0, 10.3, 10.35, 10.1, 10.15, 10.4]
+    s = dp.setup_state(bars_from(closes, vol=vols(8, 3000, 7)), atr=1.0)
+    assert s["state"] == "setup_detected" and "5 min ago" in s["reason"]
+
+
+def test_far_extended_breakout_is_extended():
     closes = [10.0, 10.1, 10.0, 10.5, 10.8, 11.1, 11.4, 11.7, 12.0]
-    s = dp.setup_state(bars_from(closes), atr=1.0)
-    assert s["state"] == "watch" and s["direction"] == "long"
+    s = dp.setup_state(bars_from(closes, vol=vols(9, 3000, 3)), atr=1.0)
+    # Not a setup: both rules say wait (ORB: extended; VWAP: trend waiting for a pullback)
+    assert s["state"] in ("extended", "forming") and s["direction"] == "long"
     assert "pullback" in s["reason"]
 
 
-def test_vwap_pullback_in_uptrend_is_actionable():
-    closes = [10.0, 10.1, 10.0, 10.5, 10.8, 11.0, 11.1, 11.0, 10.9]
-    lows = [c - 0.1 for c in closes]
-    lows[-1] = 10.55  # dips to ~VWAP (≈10.6) and closes back above
-    s = dp.setup_state(bars_from(closes, lows=lows), atr=1.0)
-    assert s["state"] == "actionable" and s["setup"] == "vwap_pullback" and s["direction"] == "long"
+def uptrend_then(last_close, last_low, last_high=None, last_vol=500.0):
+    """Opening range ~10.0–10.2, trend to ~10.6–10.7 (≈0.4–0.5 ATR above VWAP), then a final bar."""
+    closes = [10.0, 10.1, 10.0, 10.15, 10.4, 10.55, 10.65, 10.7, 10.6, last_close]
+    highs = [c + 0.05 for c in closes]
+    lows = [c - 0.05 for c in closes]
+    lows[-1] = last_low
+    highs[-1] = last_high if last_high is not None else max(last_close + 0.02, last_low + 0.05)
+    v = [1000.0] * 10
+    v[-1] = v[-2] = last_vol
+    return bars_from(closes, highs=highs, lows=lows, vol=v)
 
 
-def test_chop_around_vwap_is_watch():
+def _vwap(b):
+    tp = (b.High + b.Low + b.Close) / 3
+    return float((tp * b.Volume).sum() / b.Volume.sum())
+
+
+def test_vwap_pullback_reclaim_on_light_volume_is_detected():
+    b = uptrend_then(10.5, 10.3)
+    vw = _vwap(b)
+    b.iloc[-1, b.columns.get_loc("Low")] = vw - 0.02            # dips just under VWAP (inside the zone)
+    b.iloc[-1, b.columns.get_loc("Close")] = vw + 0.08          # reclaims by > 0.05 ATR
+    b.iloc[-1, b.columns.get_loc("High")] = vw + 0.10           # closes in the upper half
+    s = dp.setup_state(b, atr=1.0)
+    assert s["state"] == "setup_detected" and s["setup"] == "vwap_pullback" and s["direction"] == "long"
+
+
+def test_pullback_that_pierces_vwap_is_not_a_setup():
+    b = uptrend_then(10.5, 10.3)
+    vw = _vwap(b)
+    b.iloc[-1, b.columns.get_loc("Low")] = vw - 0.3             # far below the zone
+    b.iloc[-1, b.columns.get_loc("Close")] = vw + 0.08
+    b.iloc[-1, b.columns.get_loc("High")] = vw + 0.10
+    s = dp.setup_state(b, atr=1.0)
+    assert s["state"] != "setup_detected"
+
+
+def test_pullback_on_heavier_volume_is_not_confirmed():
+    b = uptrend_then(10.5, 10.3, last_vol=5000.0)
+    vw = _vwap(b)
+    b.iloc[-1, b.columns.get_loc("Low")] = vw - 0.02
+    b.iloc[-1, b.columns.get_loc("Close")] = vw + 0.08
+    b.iloc[-1, b.columns.get_loc("High")] = vw + 0.10
+    s = dp.setup_state(b, atr=1.0)
+    assert s["state"] == "forming" and "heavier volume" in s["reason"]
+
+
+def test_chop_around_vwap_is_no_setup():
     closes = [10.0, 10.1, 9.9, 10.05, 9.95, 10.05, 9.95, 10.05, 9.97]
     s = dp.setup_state(bars_from(closes), atr=1.0)
-    assert s["state"] == "watch" and "chopping" in s["reason"]
+    assert s["state"] == "no_setup"
+
+
+def test_plan_follows_the_pick_setup_direction():
+    pick = {"symbol": "X", "price": 10.4, "atr": 1.0, "phase": "open", "gap_pct": 0.5,
+            "prev_high": 10.2, "prev_low": 9.8, "prev_close": 10.0, "avg_volume": 1e6,
+            "setup": {"state": "setup_detected", "setup": "orb_breakout", "direction": "short",
+                      "vwap": 10.6, "trigger": 10.5, "invalidation": 10.5, "reason": "r"}}
+    plan = dp.build_plan(pick)
+    # Price is below VWAP AND the setup is short: plan must be short (it used to re-derive direction)
+    assert plan["direction"] == "short" and plan["setup_state"] == "setup_detected"
+    assert plan["entry_price"] == 10.4 and plan["stop_price"] == pytest.approx(10.65)
+    assert plan["max_entry"] == pytest.approx(10.3)       # no chasing more than 0.1 ATR
+    assert plan["quantity"] == 200
+
+
+def test_plan_for_non_setup_is_conditional():
+    pick = {"symbol": "X", "price": 10.4, "atr": 1.0, "phase": "open", "gap_pct": 0.0,
+            "prev_high": 10.2, "prev_low": 9.8, "prev_close": 10.0, "avg_volume": 1e6,
+            "setup": {"state": "forming", "direction": "long", "vwap": 10.1, "reason": "waiting"}}
+    plan = dp.build_plan(pick)
+    assert plan["direction"] == "long" and plan["max_entry"] is None
+    assert "only once a setup forms" in plan["entry_type"]
+
+
+def test_rvol_ignores_todays_unfinished_bar():
+    now = datetime(2026, 11, 11, 10, 2, tzinfo=ET)       # 10:00 bar is still forming
+    intr = make_intraday(datetime(2026, 11, 11, 10, 5, tzinfo=ET), today_mult=1.0)
+    intr.loc[pd.Timestamp("2026-11-11 10:00"), "Volume"] = 1.0   # partial bar: tiny volume so far
+    assert dp.same_time_rvol(intr, now) == pytest.approx(1.0)
+
+
+def test_session_phase_uses_exchange_calendar(monkeypatch):
+    from datetime import time as t
+    from api import market_calendar as mc
+    cal = {datetime(2026, 11, 26).date(): None,                       # Thanksgiving
+           datetime(2026, 11, 27).date(): (t(9, 30), t(13, 0))}      # early close
+    monkeypatch.setattr(mc, "session_hours", lambda d: cal.get(d, (t(9, 30), t(16, 0))))
+    assert dp.session_phase(datetime(2026, 11, 26, 11, 0, tzinfo=ET)) == "closed"
+    assert dp.session_phase(datetime(2026, 11, 27, 12, 0, tzinfo=ET)) == "open"
+    assert dp.session_phase(datetime(2026, 11, 27, 14, 0, tzinfo=ET)) == "closed"
 
 
 def test_todays_bars_excludes_unclosed_bar():

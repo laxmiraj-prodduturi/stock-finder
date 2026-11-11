@@ -227,10 +227,11 @@ def compute_exit_prices(
 def minimal_portfolio(balances: dict, positions_response: dict) -> dict:
     """Build a minimal portfolio payload for risk validation from raw Tradier responses."""
     balance = balances.get("balances") or {}
+    # Realized and unrealized P&L are independent components. Using `or`
+    # discarded open losses whenever close_pl was non-zero.
     today_pl = (
-        _safe_float(balance.get("close_pl"))
-        or _safe_float(balance.get("open_pl"))
-        or 0.0
+        (_safe_float(balance.get("close_pl")) or 0.0)
+        + (_safe_float(balance.get("open_pl")) or 0.0)
     )
     raw_pos = positions_response.get("positions")
     if raw_pos in (None, "null"):

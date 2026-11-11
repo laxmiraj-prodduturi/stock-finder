@@ -23,7 +23,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, List, Type
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, Numeric, String, Text, create_engine, select
+from sqlalchemy import Boolean, Column, DateTime, Integer, Numeric, String, Text, create_engine, inspect, select, text
 from sqlalchemy.orm import DeclarativeBase, Session
 
 logger = logging.getLogger(__name__)
@@ -90,7 +90,18 @@ class AutoPosition(Base):
     profit_target  = Column(String(16), nullable=True)
     stop_price_val = Column(String(16), nullable=True)
     exit_order_id  = Column(String(64), nullable=True)
-    # pending_fill | active | closed | cancelled | failed
+    strategy       = Column(String(32), nullable=False, default="scalp")
+    exit_style     = Column(String(32), nullable=False, default="broker_oco")
+    filled_quantity = Column(Integer, nullable=False, default=0)
+    protected_quantity = Column(Integer, nullable=False, default=0)
+    exited_quantity = Column(Integer, nullable=False, default=0)
+    exit_tag       = Column(String(128), nullable=True, index=True)
+    stop_order_id  = Column(String(64), nullable=True)
+    target_order_id = Column(String(64), nullable=True)
+    partial_exit_pnl = Column(String(32), nullable=True)
+    last_error     = Column(Text, nullable=True)
+    # entry_intent | pending_fill | cancel_pending | protection_pending |
+    # active | exit_pending | closed | cancelled | failed | attention
     status         = Column(String(32), nullable=False, default="pending_fill", index=True)
     close_reason   = Column(String(64), nullable=True)
     created_at     = Column(DateTime, default=datetime.utcnow)
@@ -136,6 +147,26 @@ def init_db() -> None:
     """Create tables if they don't exist. Called at startup."""
     try:
         Base.metadata.create_all(engine)
+        # create_all() does not add columns to an existing installation. Keep this
+        # small migration here because this project intentionally has no migration
+        # framework yet and these columns are required for crash-safe execution.
+        required = {
+            "strategy": "VARCHAR(32) NOT NULL DEFAULT 'scalp'",
+            "exit_style": "VARCHAR(32) NOT NULL DEFAULT 'broker_oco'",
+            "filled_quantity": "INTEGER NOT NULL DEFAULT 0",
+            "protected_quantity": "INTEGER NOT NULL DEFAULT 0",
+            "exited_quantity": "INTEGER NOT NULL DEFAULT 0",
+            "exit_tag": "VARCHAR(128)",
+            "stop_order_id": "VARCHAR(64)",
+            "target_order_id": "VARCHAR(64)",
+            "partial_exit_pnl": "VARCHAR(32)",
+            "last_error": "TEXT",
+        }
+        existing = {c["name"] for c in inspect(engine).get_columns("auto_position")}
+        with engine.begin() as conn:
+            for name, ddl in required.items():
+                if name not in existing:
+                    conn.execute(text(f"ALTER TABLE auto_position ADD COLUMN {name} {ddl}"))
         backend = "MySQL" if "@" in _URL else "SQLite"
         logger.info("Database (%s) initialised — %s", backend,
                     _URL.split("@")[-1] if "@" in _URL else _URL)
@@ -398,6 +429,16 @@ def _auto_position_row(p: AutoPosition) -> dict:
         "profit_target": p.profit_target,
         "stop_price": p.stop_price_val,
         "exit_order_id": p.exit_order_id,
+        "strategy": p.strategy,
+        "exit_style": p.exit_style,
+        "filled_quantity": p.filled_quantity,
+        "protected_quantity": p.protected_quantity,
+        "exited_quantity": p.exited_quantity,
+        "exit_tag": p.exit_tag,
+        "stop_order_id": p.stop_order_id,
+        "target_order_id": p.target_order_id,
+        "partial_exit_pnl": p.partial_exit_pnl,
+        "last_error": p.last_error,
         "status": p.status,
         "close_reason": p.close_reason,
         "created_at": p.created_at.isoformat() if p.created_at else None,
@@ -413,6 +454,8 @@ def auto_position_create(
     entry_order_id: str,
     profit_target: str,
     stop_price: str,
+    strategy: str = "scalp",
+    exit_style: str = "broker_oco",
 ) -> dict:
     with Session(engine) as s:
         pos = AutoPosition(
@@ -422,6 +465,8 @@ def auto_position_create(
             entry_order_id=entry_order_id,
             profit_target=profit_target,
             stop_price_val=stop_price,
+            strategy=strategy,
+            exit_style=exit_style,
             status="pending_fill",
         )
         s.add(pos)
@@ -435,6 +480,9 @@ def auto_position_set_fill(
     *,
     fill_price: str,
     exit_order_id: str | None,
+    filled_quantity: int | None = None,
+    protected_quantity: int | None = None,
+    exit_tag: str | None = None,
 ) -> dict | None:
     with Session(engine) as s:
         pos = s.execute(
@@ -444,7 +492,38 @@ def auto_position_set_fill(
             return None
         pos.fill_price = fill_price
         pos.exit_order_id = exit_order_id
+        if filled_quantity is not None:
+            pos.filled_quantity = filled_quantity
+        if protected_quantity is not None:
+            pos.protected_quantity = protected_quantity
+        if exit_tag is not None:
+            pos.exit_tag = exit_tag
         pos.status = "active"
+        pos.updated_at = datetime.utcnow()
+        s.commit()
+        s.refresh(pos)
+        return _auto_position_row(pos)
+
+
+def auto_position_update_execution(entry_order_id: str, **values) -> dict | None:
+    """Update execution state after a broker-confirmed transition."""
+    allowed = {
+        "status", "fill_price", "exit_order_id", "filled_quantity",
+        "protected_quantity", "exited_quantity", "exit_tag", "stop_order_id",
+        "target_order_id", "last_error", "close_reason",
+        "partial_exit_pnl",
+    }
+    unknown = set(values) - allowed
+    if unknown:
+        raise ValueError(f"unsupported auto-position fields: {sorted(unknown)}")
+    with Session(engine) as s:
+        pos = s.execute(
+            select(AutoPosition).where(AutoPosition.entry_order_id == entry_order_id)
+        ).scalar_one_or_none()
+        if pos is None:
+            return None
+        for key, value in values.items():
+            setattr(pos, key, value)
         pos.updated_at = datetime.utcnow()
         s.commit()
         s.refresh(pos)

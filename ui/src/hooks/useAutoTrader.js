@@ -29,7 +29,7 @@ const INIT_RISK = {
 
 export function useAutoTrader() {
   const [status, setStatus]         = useState(INIT_STATUS)
-  const [positions, setPositions]   = useState({ active: [], pending: [], closed: [] })
+  const [positions, setPositions]   = useState({ active: [], pending: [], closed: [], attention: [] })
   const [risk, setRisk]             = useState(INIT_RISK)
   const [journal, setJournal]       = useState([])
   const [loading, setLoading]       = useState(false)
@@ -53,15 +53,17 @@ export function useAutoTrader() {
   const fetchPositions = useCallback(async () => {
     if (!serverReady) return
     try {
-      const [active, pending, closed] = await Promise.all([
+      const [active, pending, closed, attention] = await Promise.all([
         apiFetch('/auto/positions?status=active'),
         apiFetch('/auto/positions?status=pending_fill'),
         apiFetch('/auto/positions?status=closed'),
+        apiFetch('/auto/positions?status=attention'),
       ])
       setPositions({
         active:  active.positions  || [],
         pending: pending.positions || [],
         closed:  closed.positions  || [],
+        attention: attention.positions || [],
       })
     } catch { /* non-fatal */ }
   }, [serverReady])
@@ -152,6 +154,20 @@ export function useAutoTrader() {
     }
   }
 
+  async function resolveAttention(entryOrderId, note = '') {
+    setError(null)
+    try {
+      await apiFetch(`/auto/positions/${encodeURIComponent(entryOrderId)}/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true, note }),
+      })
+      await Promise.all([fetchStatus(), fetchPositions(), fetchJournal()])
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
   function refresh() {
     fetchStatus()
     fetchPositions()
@@ -162,6 +178,6 @@ export function useAutoTrader() {
   return {
     status, positions, risk, journal,
     loading, error, serverReady,
-    startSession, stopSession, toggleKillSwitch, refresh,
+    startSession, stopSession, toggleKillSwitch, resolveAttention, refresh,
   }
 }

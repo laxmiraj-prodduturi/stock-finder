@@ -117,3 +117,39 @@ def test_finnhub_key_never_in_url_or_logs(monkeypatch, caplog):
         assert news.first_headlines("ACME", SINCE, providers) == ([], None)
     assert "SECRET123" not in str(seen.get("params")) and seen["headers"]["X-Finnhub-Token"] == "SECRET123"
     assert "SECRET123" not in caplog.text and "HTTP 401" in caplog.text
+
+
+@pytest.mark.parametrize("desc,expected", [
+    ("The Coca-Cola Company", ["coca cola"]),
+    ("Applied Digital Corp", ["applied digital"]),
+    ("CoreWeave Inc Class A Common Stock", ["coreweave"]),
+    (None, []),
+])
+def test_company_keywords(desc, expected):
+    assert news.company_keywords(desc) == expected
+
+
+def test_direct_relevance_requires_naming_the_company_or_a_sole_tag():
+    names = news.company_keywords("CoreWeave Inc")
+    assert news.is_direct({"title": "CoreWeave Posts Upbeat Q3"}, "CRWV", names)
+    assert news.is_direct({"title": "Shares of CRWV jump"}, "CRWV", names)
+    assert news.is_direct({"title": "Q3 beat", "tagged_symbols": 1}, "CRWV", names)
+    assert not news.is_direct({"title": "Nebius Q3 Preview", "tagged_symbols": 2}, "CRWV", names)
+    assert not news.is_direct({"title": "Why Micron Stock Popped Today"}, "CRWV", names)  # Finnhub: no tags
+
+
+def test_merged_headlines_rank_direct_items_first_and_dedupe():
+    def a(s, since):
+        return [{"title": "Why Micron Stock Popped Today", "url": "u1", "published": "2026-11-11T16:00:00Z",
+                 "catalysts": []},
+                {"title": "CoreWeave Q3 earnings beat", "url": "u2", "published": "2026-11-11T12:00:00Z",
+                 "catalysts": ["earnings"]}]
+
+    def b(s, since):
+        return [{"title": "CoreWeave Q3 Earnings Beat!", "url": "u3", "published": "2026-11-11T12:01:00Z",
+                 "catalysts": ["earnings"], "tagged_symbols": 1}]  # same headline, different URL → duplicate
+
+    items, used = news.merged_headlines("CRWV", SINCE, [("finnhub", a), ("benzinga", b)], company="CoreWeave Inc")
+    assert [i["url"] for i in items] == ["u2", "u1"]
+    assert items[0]["direct"] and not items[1]["direct"]
+    assert used == ["finnhub"]

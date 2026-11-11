@@ -67,14 +67,17 @@ def normalize_quote(q: Optional[dict]) -> dict:
 
 
 def session_phase(now: datetime) -> str:
-    """premarket | open | closed (weekends count as closed)."""
+    """premarket | open | closed, from the exchange calendar (holidays and early
+    closes included; falls back to weekdays 09:30–16:00 if no calendar)."""
+    from api import market_calendar
     now = now.astimezone(ET)
-    if now.weekday() >= 5:
+    hours = market_calendar.session_hours(now.date())
+    if hours is None:
         return "closed"
     t = now.time()
-    if t < OPEN:
+    if t < hours[0]:
         return "premarket"
-    if t < CLOSE:
+    if t < hours[1]:
         return "open"
     return "closed"
 
@@ -124,10 +127,17 @@ def same_time_rvol(intraday: pd.DataFrame, now: datetime,
     df["t"] = pd.to_datetime(df.index).time
     df = df[(df.t >= OPEN) & (df.t < CLOSE)]
 
-    today_bars = df[df.d == today]
+    # Completed bars only: a bar is complete once its start + bar length <= now.
+    # (Including today's still-forming bar but complete bars on prior days
+    # would bias RVOL down.)
+    now_naive = now.astimezone(ET).replace(tzinfo=None)
+    idx = pd.to_datetime(df.index)
+    step = (idx[1:] - idx[:-1]).min() if len(idx) > 1 else pd.Timedelta(minutes=5)
+    step = step if step > pd.Timedelta(0) else pd.Timedelta(minutes=5)
+    today_bars = df[(df.d == today) & (idx + step <= now_naive)]
     if today_bars.empty:
         return None
-    cutoff = today_bars.t.max()  # last bar we have for today
+    cutoff = today_bars.t.max()  # last completed bar today
     today_cum = float(today_bars.Volume.sum())
 
     prior = df[(df.d < today) & (df.t <= cutoff)]
@@ -213,13 +223,15 @@ def evaluate_symbol(
         rvol = full_day_rvol(hist)
         rank_value = rvol or 0.0
         rank_basis = "full-day RVOL"
-        setup = {"state": "closed", "setup": None, "direction": None, "reason": "market closed"}
+        setup = {"state": "closed", "setup": None, "direction": None, "reason": "market closed",
+                 "vwap": None}
     else:  # premarket: a watchlist ranked by overnight displacement
         rvol = None
         rank_value = abs(last - prev_close) / atr
         rank_basis = "gap / ATR"
-        setup = {"state": "watch", "setup": None, "direction": None,
-                 "reason": "pre-market — wait for the open to confirm"}
+        setup = {"state": "premarket", "setup": None,
+                 "direction": "long" if last >= prev_close else "short",
+                 "reason": "pre-market — nothing confirms until the open", "vwap": None}
 
     return {
         **out,
@@ -237,8 +249,12 @@ def evaluate_symbol(
         "spread": round(spread, 3) if spread is not None else None,
         "rank_value": round(rank_value, 3),
         "rank_basis": rank_basis,
-        "status": setup["state"],          # actionable | watch | closed
+        "status": setup["state"],   # setup_detected | forming | extended | no_setup | premarket | closed
         "setup": setup,
+        "prev_date": pd.to_datetime(hist.index[-2 if last_is_today else -1]).date().isoformat(),
+        "prev_high": round(float(hist["High"].iloc[-2 if last_is_today else -1]), 2),
+        "prev_low": round(float(hist["Low"].iloc[-2 if last_is_today else -1]), 2),
+        "snapshot_at": now.astimezone(ET).isoformat(timespec="seconds"),
     }
 
 
@@ -247,23 +263,40 @@ def rank(eligible: List[dict]) -> List[dict]:
     return sorted(eligible, key=lambda r: (r["rank_value"], r["tier_weight"]), reverse=True)
 
 
-# ── Setup confirmation ────────────────────────────────────────────────────────
-# A pick is "actionable" only when one of two standard intraday setups has
-# just formed on today's 5-minute bars. Rules are fixed in advance (not tuned):
+# ── Setup detection ───────────────────────────────────────────────────────────
+# Describes what today's 5-minute chart is doing. These states are chart
+# descriptions, NOT trade signals: the research backtest found no edge for
+# trading them (research/README.md). Rules are fixed in advance, not tuned.
 #
-#   ORB breakout: the last bar closed beyond the opening range (first 15 min)
-#     on the same side of VWAP, and the first close beyond it was within the
-#     last 3 bars (later than that the move is extended → wait for a pullback).
-#   VWAP pullback: price has trended on one side of VWAP (>= 4 of the last 6
-#     closes), the last bar's low (high, for shorts) came within 0.1×ATR of
-#     VWAP, and the bar closed back on the trend side.
+# States:
+#   setup_detected  a setup just formed (below)
+#   forming         opening range still forming, or a trend waiting for its pullback,
+#                   or a breakout without volume confirmation
+#   extended        price ran too far from the level/VWAP — wait for a pullback
+#   no_setup        no trend; price chopping around VWAP, or a pullback that broke VWAP
 #
-# Everything else is "watch", with the reason.
+# ORB breakout (long; short mirrors):
+#   - last close above the opening range high (first 15 min) and above VWAP
+#   - the MOST RECENT move from inside the range to above it was within 3 bars
+#   - that breakout bar's volume >= average volume of earlier bars
+#   - last close no more than 0.5×ATR above the range high
+# VWAP pullback (long; short mirrors):
+#   - >= 4 of the last 6 closes above VWAP
+#   - before the pullback, price got 0.3–1.5×ATR above VWAP
+#   - pullback bar's low inside VWAP ± 0.1×ATR (bounded on both sides)
+#   - it closed >= 0.05×ATR above VWAP, in the upper half of its range
+#   - lighter volume: last 2 bars' average <= the 6 bars before
 
 OPENING_RANGE_BARS = 3          # 9:30–9:45 on 5-minute bars
 BREAKOUT_FRESH_BARS = 3
-PULLBACK_ATR_FRACTION = 0.10
+BREAKOUT_MAX_EXTENSION_ATR = 0.5
+PULLBACK_ZONE_ATR = 0.10
+RECLAIM_MIN_ATR = 0.05
 TREND_MIN_CLOSES = 4            # of the last 6
+TREND_MIN_EXTENSION_ATR = 0.3
+TREND_MAX_EXTENSION_ATR = 1.5
+
+SETUP_DETECTED = "setup_detected"
 
 
 def todays_bars(intraday: Optional[pd.DataFrame], now: datetime) -> pd.DataFrame:
@@ -277,53 +310,209 @@ def todays_bars(intraday: Optional[pd.DataFrame], now: datetime) -> pd.DataFrame
     return b[pd.to_datetime(b.index) <= cutoff]
 
 
-def setup_state(bars: pd.DataFrame, atr: float) -> dict:
-    """Classify today's 5-min bars as an actionable setup or 'watch'."""
-    def watch(reason, direction=None):
-        return {"state": "watch", "setup": None, "direction": direction, "reason": reason}
+def _state(state, reason, direction=None, setup=None, **levels) -> dict:
+    out = {"state": state, "setup": setup, "direction": direction, "reason": reason}
+    out.update({k: (round(v, 2) if isinstance(v, float) else v) for k, v in levels.items()})
+    return out
 
+
+def _orb(bars, closes, vwap, atr, sgn):
+    """ORB check for one direction: returns a state dict or None."""
+    level = float(bars["High"].iloc[:OPENING_RANGE_BARS].max() if sgn == 1
+                  else bars["Low"].iloc[:OPENING_RANGE_BARS].min())
+    side = "high" if sgn == 1 else "low"
+    direction = "long" if sgn == 1 else "short"
+    beyond = (closes > level) if sgn == 1 else (closes < level)
+    beyond.iloc[:OPENING_RANGE_BARS] = False
+    last_close, last_vwap = float(closes.iloc[-1]), float(vwap.iloc[-1])
+    if not beyond.iloc[-1] or not (sgn * (last_close - last_vwap) > 0):
+        return None
+    # Most recent transition from inside the range to beyond it
+    transitions = [k for k in range(OPENING_RANGE_BARS, len(beyond)) if beyond.iloc[k] and not beyond.iloc[k - 1]]
+    k = transitions[-1]
+    bars_since = len(beyond) - 1 - k
+    extension = sgn * (last_close - level) / atr
+    prior_vol = float(bars["Volume"].iloc[:k].mean()) if k > 0 else 0.0
+    vol_ok = float(bars["Volume"].iloc[k]) >= prior_vol
+    ago = f"{bars_since * 5 + 5} min ago"
+    if bars_since >= BREAKOUT_FRESH_BARS or extension > BREAKOUT_MAX_EXTENSION_ATR:
+        return _state("extended", f"broke the opening-range {side} ${level:.2f} {ago}; now {extension:.1f}×ATR "
+                      f"beyond it — wait for a pullback", direction, "orb_breakout",
+                      trigger=level, invalidation=level, vwap=last_vwap)
+    if not vol_ok:
+        return _state("forming", f"broke the opening-range {side} ${level:.2f} {ago} on below-average volume "
+                      f"— not confirmed", direction, "orb_breakout", trigger=level, invalidation=level, vwap=last_vwap)
+    return _state(SETUP_DETECTED, f"broke the opening-range {side} ${level:.2f} {ago} on above-average volume",
+                  direction, "orb_breakout", trigger=level, invalidation=level, vwap=last_vwap)
+
+
+def _vwap_pullback(bars, closes, vwap, atr, sgn):
+    """VWAP-pullback check for one direction: returns a state dict or None."""
+    dist = sgn * (closes - vwap)                  # >0 on the trend side
+    last6 = dist.iloc[-6:]
+    if (last6 > 0).sum() < TREND_MIN_CLOSES:
+        return None
+    direction = "long" if sgn == 1 else "short"
+    last_vwap = float(vwap.iloc[-1])
+    zone = PULLBACK_ZONE_ATR * atr
+    # How far price got from VWAP before this pullback (bars before the last one)
+    extreme = bars["High"] if sgn == 1 else bars["Low"]
+    prior_ext = float((sgn * (extreme - vwap)).iloc[-7:-1].max()) / atr if len(bars) >= 7 else 0.0
+    if prior_ext > TREND_MAX_EXTENSION_ATR:
+        return _state("extended", f"{prior_ext:.1f}×ATR from VWAP ${last_vwap:.2f} — too stretched for a "
+                      f"VWAP pullback", direction, "vwap_pullback", trigger=last_vwap, vwap=last_vwap)
+    if prior_ext < TREND_MIN_EXTENSION_ATR:
+        return _state("no_setup", f"hugging VWAP ${last_vwap:.2f} — no trend away from it yet", direction,
+                      vwap=last_vwap)
+    bar = bars.iloc[-1]
+    probe = float(bar["Low"] if sgn == 1 else bar["High"])        # how close the bar came to VWAP
+    probe_dist = sgn * (probe - last_vwap)
+    reclaim = sgn * (float(bar["Close"]) - last_vwap)
+    rng = float(bar["High"] - bar["Low"])
+    close_loc = ((float(bar["Close"]) - float(bar["Low"])) / rng if sgn == 1
+                 else (float(bar["High"]) - float(bar["Close"])) / rng) if rng > 0 else 0.5
+    recent_vol = float(bars["Volume"].iloc[-2:].mean())
+    base_vol = float(bars["Volume"].iloc[-8:-2].mean()) if len(bars) >= 8 else recent_vol
+    toward = "pullback to" if sgn == 1 else "rally to"
+    if probe_dist > zone:
+        return _state("forming", f"{'uptrend' if sgn == 1 else 'downtrend'} — wait for a {toward} VWAP "
+                      f"${last_vwap:.2f}", direction, "vwap_pullback", trigger=last_vwap, vwap=last_vwap)
+    if probe_dist < -zone:
+        return _state("no_setup", f"pushed through VWAP ${last_vwap:.2f} — trend in question", direction,
+                      vwap=last_vwap)
+    if reclaim < RECLAIM_MIN_ATR * atr or close_loc < 0.5:
+        return _state("forming", f"testing VWAP ${last_vwap:.2f} — no {'reclaim' if sgn == 1 else 'rejection'} "
+                      f"yet", direction, "vwap_pullback", trigger=last_vwap, vwap=last_vwap)
+    if recent_vol > base_vol:
+        return _state("forming", f"{toward} VWAP ${last_vwap:.2f} on heavier volume — not confirmed",
+                      direction, "vwap_pullback", trigger=last_vwap, vwap=last_vwap)
+    invalidation = last_vwap - sgn * zone
+    return _state(SETUP_DETECTED, f"{'pulled back to' if sgn == 1 else 'rallied to'} VWAP ${last_vwap:.2f} "
+                  f"on lighter volume and {'reclaimed' if sgn == 1 else 'rejected'} it", direction,
+                  "vwap_pullback", trigger=last_vwap, invalidation=invalidation, vwap=last_vwap)
+
+
+def setup_state(bars: pd.DataFrame, atr: float) -> dict:
+    """Describe today's completed 5-min bars (see the rules above)."""
     if bars is None or len(bars) < OPENING_RANGE_BARS + 1 or not atr:
-        return watch("opening range still forming")
-    tp = (bars["High"] + bars["Low"] + bars["Close"]) / 3
+        return _state("forming", "opening range still forming")
     vol = bars["Volume"].cumsum()
     if float(vol.iloc[-1]) <= 0:
-        return watch("no volume")
+        return _state("no_setup", "no volume")
+    tp = (bars["High"] + bars["Low"] + bars["Close"]) / 3
     vwap = (tp * bars["Volume"]).cumsum() / vol.where(vol > 0)
+    vwap = vwap.ffill().fillna(bars["Close"])
     closes = bars["Close"]
-    last_close, last_vwap = float(closes.iloc[-1]), float(vwap.iloc[-1])
-    or_high = float(bars["High"].iloc[:OPENING_RANGE_BARS].max())
-    or_low = float(bars["Low"].iloc[:OPENING_RANGE_BARS].min())
-    after_or = closes.iloc[OPENING_RANGE_BARS:]
+    as_of = pd.to_datetime(bars.index[-1]).strftime("%H:%M")
 
-    # ORB breakout (fresh)
-    for direction, beyond in (("long", after_or > or_high), ("short", after_or < or_low)):
-        on_vwap_side = last_close > last_vwap if direction == "long" else last_close < last_vwap
-        if beyond.iloc[-1] and on_vwap_side:
-            first_break = int(beyond.values.argmax())          # index within after_or
-            bars_since = len(after_or) - 1 - first_break
-            if bars_since < BREAKOUT_FRESH_BARS:
-                level = or_high if direction == "long" else or_low
-                return {"state": "actionable", "setup": "orb_breakout", "direction": direction,
-                        "trigger": round(level, 2), "vwap": round(last_vwap, 2),
-                        "reason": f"broke the opening range {'high' if direction == 'long' else 'low'} "
-                                  f"${level:.2f} {bars_since * 5 + 5} min ago"}
+    results = [r for r in (_orb(bars, closes, vwap, atr, 1), _orb(bars, closes, vwap, atr, -1),
+                           _vwap_pullback(bars, closes, vwap, atr, 1),
+                           _vwap_pullback(bars, closes, vwap, atr, -1)) if r]
+    # The most current description wins: a VWAP test happening now says more
+    # than a breakout from an hour ago
+    priority = {SETUP_DETECTED: 0, "forming": 1, "extended": 2, "no_setup": 3}
+    if results:
+        best = min(results, key=lambda r: priority[r["state"]])
+    else:
+        best = _state("no_setup", f"no trend — price is chopping around VWAP ${float(vwap.iloc[-1]):.2f}",
+                      vwap=float(vwap.iloc[-1]))
+    best["bar"] = as_of
+    return best
 
-    # VWAP pullback in an established trend
-    recent = (closes - vwap).iloc[-6:]
-    zone = PULLBACK_ATR_FRACTION * atr
-    if (recent > 0).sum() >= TREND_MIN_CLOSES and last_close > last_vwap:
-        if float(bars["Low"].iloc[-1]) <= last_vwap + zone:
-            return {"state": "actionable", "setup": "vwap_pullback", "direction": "long",
-                    "trigger": round(last_vwap, 2), "vwap": round(last_vwap, 2),
-                    "reason": f"pulled back to VWAP ${last_vwap:.2f} and held"}
-        return watch(f"uptrend — wait for a pullback to VWAP ${last_vwap:.2f}", "long")
-    if (recent < 0).sum() >= TREND_MIN_CLOSES and last_close < last_vwap:
-        if float(bars["High"].iloc[-1]) >= last_vwap - zone:
-            return {"state": "actionable", "setup": "vwap_pullback", "direction": "short",
-                    "trigger": round(last_vwap, 2), "vwap": round(last_vwap, 2),
-                    "reason": f"rallied to VWAP ${last_vwap:.2f} and failed"}
-        return watch(f"downtrend — wait for a rally to VWAP ${last_vwap:.2f}", "short")
-    return watch(f"no trend — price is chopping around VWAP ${last_vwap:.2f}")
+
+# ── Trade plan (one builder for the UI and AutoPilot) ────────────────────────
+
+MAX_CHASE_ATR = 0.10    # don't enter more than this far past the planned entry
+
+
+def build_plan(pick: dict, *, risk_dollars: float = DEFAULT_RISK_DOLLARS,
+               stop_loss: Optional[float] = None, target_gain: Optional[float] = None) -> Optional[dict]:
+    """Trade plan from an evaluated pick (evaluate_symbol output) — same snapshot,
+    same direction as the pick's setup.
+
+    setup_detected → enter now (limit at the snapshot price, no chasing past
+    MAX_CHASE_ATR). Otherwise a conditional plan: limit at the VWAP zone in the
+    setup's direction, valid only once the setup forms.
+    """
+    import math
+    atr = pick.get("atr")
+    last = pick.get("price")
+    if not atr or not last:
+        return None
+    setup = pick.get("setup") or {}
+    vwap = setup.get("vwap") or pick.get("vwap")
+    vwap_source = "live" if vwap is not None and pick.get("phase") == "open" else "estimate"
+    if vwap is None:  # pre-market / closed: estimate from the last session
+        typical = (pick["prev_high"] + pick["prev_low"] + pick["prev_close"]) / 3
+        vwap = typical + (last - pick["prev_close"]) * 0.3
+    direction = setup.get("direction") or ("long" if last >= vwap else "short")
+    sgn = 1 if direction == "long" else -1
+
+    detected = setup.get("state") == SETUP_DETECTED
+    buf = max(atr * 0.08, 0.02)
+    if detected:
+        entry = round(last, 2)
+        entry_type = "limit at snapshot price"
+        max_entry = round(entry + sgn * MAX_CHASE_ATR * atr, 2)
+    else:
+        raw = vwap - buf if sgn == 1 else vwap + buf
+        entry = round(math.floor(raw / 0.05) * 0.05, 2)
+        entry_type = "limit at VWAP zone, only once a setup forms"
+        max_entry = None
+
+    stop_d, target_d = atr_stop_target(atr, stop_loss, target_gain)
+    qty = risk_sized_quantity(stop_d, risk_dollars)
+    notes = []
+    if vwap_source == "estimate":
+        notes.append("VWAP is an ESTIMATE until the market opens — re-check against live VWAP after 9:30")
+    if detected:
+        notes.append(f"Setup: {setup.get('reason')}")
+        notes.append(f"Don't chase: skip if price is beyond ${max_entry:.2f}")
+        if setup.get("invalidation") is not None:
+            notes.append(f"Setup invalid if price closes {'below' if sgn == 1 else 'above'} "
+                         f"${setup['invalidation']:.2f}")
+    else:
+        notes.append(f"Not a setup yet: {setup.get('reason') or 'waiting'}")
+    if abs(pick.get("gap_pct") or 0) > 2:
+        notes.append(f"Gap {pick['gap_pct']:+.1f}% — expect a volatile open")
+    notes.append(f"Max loss: ${stop_d * qty:.0f} ({qty} shares × ${stop_d:.2f} stop)")
+    notes.append("Setup states describe the chart; the backtest found no proven edge in trading them")
+
+    return {
+        "symbol": pick["symbol"],
+        "direction": direction,
+        "setup_state": setup.get("state"),
+        "setup": setup.get("setup"),
+        "snapshot_at": pick.get("snapshot_at"),
+        "entry_type": entry_type,
+        "entry_price": entry,
+        "max_entry": max_entry,
+        "stop_price": round(entry - sgn * stop_d, 2),
+        "target_price": round(entry + sgn * target_d, 2),
+        "invalidation": setup.get("invalidation"),
+        "stop_loss": stop_d,
+        "target_gain": target_d,
+        "rr_ratio": round(target_d / stop_d, 1),
+        "quantity": qty,
+        "risk_dollars": risk_dollars,
+        "max_gain": round(target_d * qty, 2),
+        "max_loss": round(stop_d * qty, 2),
+        "vwap_estimate": round(vwap, 2),
+        "vwap_source": vwap_source,
+        "vwap_zone_low": round(vwap - buf, 2),
+        "vwap_zone_high": round(vwap + buf, 2),
+        "prev_date": pick.get("prev_date"),
+        "prev_high": pick.get("prev_high"),
+        "prev_low": pick.get("prev_low"),
+        "prev_close": pick.get("prev_close"),
+        "pm_price": last,
+        "gap_pct": pick.get("gap_pct"),
+        "atr": atr,
+        "avg_volume_10d": pick.get("avg_volume"),
+        "key_levels": sorted({x for x in (pick.get("prev_high"), pick.get("prev_low"), pick.get("prev_close"),
+                                          round(vwap, 2), setup.get("trigger")) if x is not None}),
+        "notes": notes,
+    }
 
 
 # ── Trade-plan helpers ────────────────────────────────────────────────────────
