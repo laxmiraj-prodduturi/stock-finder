@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
+from api import daily_picks
 from api.autotrader import AutoTrader
 from api.paper_broker import PaperBroker
 from api.database import (
@@ -1017,7 +1018,6 @@ _WATCHLIST_TIERS: list[dict] = [
     {"symbol": "ACHR",  "tier": "A", "tier_weight": 3},
     {"symbol": "CRDO",  "tier": "A", "tier_weight": 3},
     {"symbol": "SMCI",  "tier": "A", "tier_weight": 3},
-    {"symbol": "SQ",    "tier": "A", "tier_weight": 3},
     {"symbol": "UBER",  "tier": "A", "tier_weight": 3},
     # Tier B — trade on catalyst/news
     {"symbol": "NET",   "tier": "B", "tier_weight": 2},
@@ -1032,7 +1032,6 @@ _WATCHLIST_TIERS: list[dict] = [
     {"symbol": "HIMS",  "tier": "B", "tier_weight": 2},
     # Tier C — trade on earnings week only
     {"symbol": "PATH",  "tier": "C", "tier_weight": 1},
-    {"symbol": "CFLT",  "tier": "C", "tier_weight": 1},
     {"symbol": "GTLB",  "tier": "C", "tier_weight": 1},
     {"symbol": "TWLO",  "tier": "C", "tier_weight": 1},
     {"symbol": "CELH",  "tier": "C", "tier_weight": 1},
@@ -1043,12 +1042,28 @@ _WATCHLIST_TIERS: list[dict] = [
     {"symbol": "RIVN",  "tier": "C", "tier_weight": 1},
 ]
 
+# Tier is a hand-made preference used only as a ranking tie-breaker. Labels are
+# deliberately neutral: they are not claims about today's news or earnings.
 _TIER_LABELS = {
-    "S": "Trade Every Day",
-    "A": "Strong Setup",
-    "B": "Catalyst / News",
-    "C": "Earnings Week",
+    "S": "Priority 1",
+    "A": "Priority 2",
+    "B": "Priority 3",
+    "C": "Priority 4",
 }
+
+
+def _download_bars(symbols: list[str], *, period: str, interval: str) -> dict:
+    """One batched yfinance download, split per symbol (naive ET index)."""
+    import yfinance as yf
+    try:
+        df = yf.download(
+            symbols, period=period, interval=interval, group_by="ticker",
+            auto_adjust=False, progress=False, threads=True,
+        )
+    except Exception:
+        logger.exception("yfinance download failed (%s, %s)", period, interval)
+        return {}
+    return daily_picks.split_by_symbol(df, symbols)
 
 
 @app.get("/picks/daily")
@@ -1056,102 +1071,87 @@ def get_daily_picks(
     max_picks: int = Query(default=5, ge=1, le=10),
     max_price: float = Query(default=150.0, ge=1.0),
     min_picks: int = Query(default=3, ge=1, le=10),
+    min_rvol: float = Query(default=daily_picks.MIN_RVOL_OPEN, ge=0.0, le=10.0),
 ):
     """
-    Score and rank the tiered watchlist by live price, RVOL, and ATR.
-    Returns the top 3–5 stocks for today's intraday session, excluding those
-    above max_price (default $150).
+    Rank the tiered watchlist by today's opportunity (see api/daily_picks.py).
+
+    Stocks with missing/stale data, thin trading, wide spreads, or (while the
+    market is open) below-normal same-time RVOL are excluded with a reason.
+    Fewer than `min_picks` — even zero — is a valid answer. Before the open the
+    result is a watchlist ranked by overnight gap relative to ATR.
     """
     market = _market_provider()
     symbols = [row["symbol"] for row in _WATCHLIST_TIERS]
     tier_map = {row["symbol"]: row for row in _WATCHLIST_TIERS}
+    now = datetime.now(daily_picks.ET)
+    phase = daily_picks.session_phase(now)
 
-    # Fetch live quotes in one batch
     try:
         quotes = market.fetch_batch_quotes(symbols)
     except Exception:
         logger.exception("/picks/daily: quote fetch failed")
         quotes = {}
 
-    # Pull daily ATR and RVOL from yfinance for each symbol
-    try:
-        import yfinance as yf
-        hist_data: dict = {}
-        tickers = yf.Tickers(" ".join(symbols))
-        for sym in symbols:
-            try:
-                hist = tickers.tickers[sym].history(period="20d", interval="1d", auto_adjust=True)
-                if not hist.empty and len(hist) >= 5:
-                    atr_vals = (hist["High"] - hist["Low"]).tail(14).mean()
-                    avg_vol = hist["Volume"].tail(20).mean()
-                    hist_data[sym] = {
-                        "atr": float(round(atr_vals, 2)),
-                        "avg_volume": float(avg_vol),
-                    }
-            except Exception:
-                pass
-    except ImportError:
-        hist_data = {}
+    daily_bars = _download_bars(symbols, period="3mo", interval="1d")
+    intraday_bars = _download_bars(symbols, period="1mo", interval="5m") if phase == "open" else {}
 
-    results = []
-    excluded = []
-
+    eligible, excluded = [], []
     for sym in symbols:
         meta = tier_map[sym]
-        quote = quotes.get(sym, {})
-        h = hist_data.get(sym, {})
-
-        last = float(quote.get("last") or quote.get("close") or 0)
-        volume = float(quote.get("volume") or 0)
-        avg_vol = h.get("avg_volume", 0)
-        atr = h.get("atr", 0)
-        rvol = round(volume / avg_vol, 2) if avg_vol > 0 else 0
-
-        if last <= 0:
-            excluded.append({"symbol": sym, "reason": "no_price"})
-            continue
-        if last > max_price:
-            excluded.append({"symbol": sym, "reason": f"price ${last:.2f} > ${max_price:.0f} limit"})
-            continue
-        if last < 2.0:
-            excluded.append({"symbol": sym, "reason": f"price ${last:.2f} too low"})
-            continue
-
-        # Composite score: tier is the primary sort, then RVOL + ATR as tiebreakers
-        score = (
-            meta["tier_weight"] * 10
-            + min(rvol, 5.0) * 2          # RVOL up to 5x → +10 pts max
-            + min(atr / last * 100, 3.0)   # ATR% up to 3% → +3 pts max
+        row = daily_picks.evaluate_symbol(
+            symbol=sym,
+            tier=meta["tier"],
+            tier_weight=meta["tier_weight"],
+            quote=quotes.get(sym),
+            daily=daily_bars.get(sym),
+            intraday=intraday_bars.get(sym),
+            now=now,
+            max_price=max_price,
+            min_rvol=min_rvol,
         )
+        if row["eligible"]:
+            eligible.append(row)
+        else:
+            excluded.append({"symbol": sym, "reason": row["reason"]})
 
-        results.append({
-            "symbol":      sym,
-            "tier":        meta["tier"],
-            "tier_label":  _TIER_LABELS[meta["tier"]],
-            "score":       round(score, 2),
-            "price":       round(last, 2),
-            "rvol":        rvol,
-            "atr":         round(atr, 2),
-            "atr_pct":     round(atr / last * 100, 2) if last > 0 else 0,
-            "volume":      int(volume),
-            "avg_volume":  int(avg_vol),
-        })
+    picks = daily_picks.rank(eligible)[:max_picks]
+    for p in picks:
+        p.pop("eligible", None)
+        p.pop("reason", None)
+        p["tier_label"] = _TIER_LABELS[p["tier"]]
+        p["score"] = p["rank_value"]
 
-    # Sort by score descending; take top max_picks
-    results.sort(key=lambda x: x["score"], reverse=True)
-    picks = results[:max_picks]
-
-    # Enrich each pick with recent news headlines via Tavily
+    # Verified context for the selected names (does not affect ranking)
     _enrich_picks_with_news(picks)
+    _flag_earnings(picks)
 
     return {
         "picks":          picks,
         "pick_count":     len(picks),
+        "below_min_picks": len(picks) < min_picks,
+        "phase":          phase,
+        "rank_basis":     picks[0]["rank_basis"] if picks else None,
         "excluded_count": len(excluded),
         "excluded":       excluded,
         "max_price":      max_price,
         "timestamp":      datetime.now(timezone.utc).isoformat(),
     }
+
+
+def _flag_earnings(picks: list[dict]) -> None:
+    """Attach a verified earnings-within-3-days flag (yfinance calendar, cached daily)."""
+    if not picks:
+        return
+    from api.autotrader import _fetch_symbol_meta
+    with ThreadPoolExecutor(max_workers=len(picks)) as ex:
+        futures = {ex.submit(_fetch_symbol_meta, p["symbol"]): p for p in picks}
+        for future in as_completed(futures):
+            pick = futures[future]
+            try:
+                pick["earnings_within_3d"] = bool(future.result().get("earnings_blackout"))
+            except Exception:
+                pick["earnings_within_3d"] = None
 
 
 def _fetch_news_for_symbol(symbol: str) -> list[dict]:
@@ -1204,17 +1204,21 @@ def _enrich_picks_with_news(picks: list[dict]) -> None:
 @app.get("/picks/plan")
 def get_trade_plans(
     symbols: str = Query(..., description="Comma-separated list of symbols"),
-    target_gain: float = Query(default=0.50, ge=0.10, le=5.0),
-    stop_loss: float   = Query(default=0.25, ge=0.05, le=5.0),
+    target_gain: float | None = Query(default=None, ge=0.05, le=20.0,
+                                      description="$ per share; default 2× the stop"),
+    stop_loss: float | None = Query(default=None, ge=0.02, le=10.0,
+                                    description="$ per share; default 0.25× ATR"),
+    risk_dollars: float = Query(default=daily_picks.DEFAULT_RISK_DOLLARS, ge=1.0, le=10_000.0,
+                                description="$ lost if the stop is hit; sets share count"),
 ):
     """
-    Generate a complete intraday trade plan for each symbol:
-    - Yesterday's high / low / close (key levels)
-    - Pre-market high / low / current price
-    - VWAP zone estimate
-    - Entry price (VWAP pullback level)
-    - Target and stop prices
-    - Step-by-step execution notes
+    Intraday trade plan per symbol:
+    - Last completed session's high / low / close and true-range ATR
+    - Current price and gap
+    - VWAP: live session VWAP once the market is open; before that a clearly
+      labelled estimate
+    - Entry, stop and target scaled to the stock's ATR, with share count sized
+      so a stop-out loses about `risk_dollars`
     """
     import math
     sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
@@ -1222,83 +1226,77 @@ def get_trade_plans(
         return {"plans": [], "timestamp": datetime.now(timezone.utc).isoformat()}
 
     market = _market_provider()
+    now = datetime.now(daily_picks.ET)
+    phase = daily_picks.session_phase(now)
 
-    # Fetch live quotes for pre-market data
     try:
         quotes = market.fetch_batch_quotes(sym_list)
     except Exception:
         logger.exception("/picks/plan: quote fetch failed")
         quotes = {}
 
+    daily_bars = _download_bars(sym_list, period="3mo", interval="1d")
+    intraday_bars = _download_bars(sym_list, period="1d", interval="5m") if phase == "open" else {}
+
     plans = []
     for sym in sym_list:
         try:
-            import yfinance as yf
-            ticker = yf.Ticker(sym)
-
-            # ── Historical OHLCV (last 15 trading days) ───────────────────────
-            hist = ticker.history(period="15d", interval="1d", auto_adjust=True)
-            if hist.empty or len(hist) < 2:
+            # Last completed session — never today's unfinished bar
+            hist = daily_picks.completed_sessions(daily_bars.get(sym), now)
+            if len(hist) < 2:
                 plans.append({"symbol": sym, "error": "insufficient history"})
                 continue
+            atr = daily_picks.true_atr(hist)
+            if atr is None:
+                plans.append({"symbol": sym, "error": "not enough history for ATR"})
+                continue
 
-            prev          = hist.iloc[-2]
-            today_hist    = hist.iloc[-1]
+            prev          = hist.iloc[-1]
+            prev_date     = pd.to_datetime(hist.index[-1]).date().isoformat()
             prev_high     = round(float(prev["High"]),  2)
             prev_low      = round(float(prev["Low"]),   2)
             prev_close    = round(float(prev["Close"]), 2)
             prev_volume   = int(prev["Volume"])
             avg_volume_10 = int(hist["Volume"].tail(10).mean())
+            atr           = round(atr, 2)
 
-            # ATR-14 for range context
-            highs  = hist["High"].values
-            lows   = hist["Low"].values
-            closes = hist["Close"].values
-            trs = []
-            for i in range(1, len(highs)):
-                trs.append(max(highs[i] - lows[i],
-                               abs(highs[i] - closes[i-1]),
-                               abs(lows[i]  - closes[i-1])))
-            atr = round(float(sum(trs[-14:]) / min(14, len(trs))), 2) if trs else 0.0
-
-            # ── Pre-market data from live quote ───────────────────────────────
-            quote      = quotes.get(sym, {})
-            pm_price   = float(quote.get("last") or quote.get("close") or prev_close)
-            pm_bid     = float(quote.get("bid") or pm_price)
-            pm_ask     = float(quote.get("ask") or pm_price)
-            pm_volume  = int(quote.get("volume") or 0)
-
-            # Pre-market high/low approximated from day's open if no dedicated feed
+            # ── Current price from live quote ─────────────────────────────────
+            q          = daily_picks.normalize_quote(quotes.get(sym))
+            pm_price   = q["last"] or prev_close
+            pm_bid     = q["bid"] or pm_price
+            pm_ask     = q["ask"] or pm_price
+            pm_volume  = int(q["volume"])
             pm_high    = round(max(pm_price, pm_ask), 2)
             pm_low     = round(min(pm_price, pm_bid), 2)
 
-            # Gap direction
             gap_pct = round((pm_price - prev_close) / prev_close * 100, 2) if prev_close else 0
             gap_dir = "up" if gap_pct > 0.3 else "down" if gap_pct < -0.3 else "flat"
 
-            # ── VWAP zone (typical price of previous day ± ATR buffer) ────────
-            # True intraday VWAP accumulates from 9:30; pre-market estimate =
-            # yesterday's typical price (HLC/3), adjusted by overnight gap
-            typical_prev  = (prev_high + prev_low + prev_close) / 3
-            vwap_estimate = round(typical_prev + (pm_price - prev_close) * 0.3, 2)
-            vwap_buffer   = round(max(atr * 0.08, 0.08), 2)
+            # ── VWAP: live once the session has bars, otherwise an estimate ───
+            live_vwap = daily_picks.session_vwap(intraday_bars.get(sym), now)
+            if live_vwap is not None:
+                vwap_estimate = round(live_vwap, 2)
+                vwap_source = "live"
+            else:
+                typical_prev  = (prev_high + prev_low + prev_close) / 3
+                vwap_estimate = round(typical_prev + (pm_price - prev_close) * 0.3, 2)
+                vwap_source = "estimate"
+            vwap_buffer    = round(max(atr * 0.08, 0.02), 2)
             vwap_zone_low  = round(vwap_estimate - vwap_buffer, 2)
             vwap_zone_high = round(vwap_estimate + vwap_buffer, 2)
 
-            # ── Entry level: VWAP pullback ────────────────────────────────────
-            # Long bias when pm_price > vwap_estimate
-            # Entry = vwap_zone_low (the pullback we're waiting for)
-            # Rounded to nearest $0.05 for clean limit order
-            raw_entry = vwap_zone_low if pm_price >= vwap_estimate else vwap_zone_high
+            # ── Entry: VWAP pullback, rounded to $0.05 ────────────────────────
+            direction = "long" if pm_price >= vwap_estimate else "short"
+            raw_entry = vwap_zone_low if direction == "long" else vwap_zone_high
             entry_price = round(math.floor(raw_entry / 0.05) * 0.05, 2)
 
-            direction   = "long" if pm_price >= vwap_estimate else "short"
-            target      = round(entry_price + target_gain, 2) if direction == "long" else round(entry_price - target_gain, 2)
-            stop        = round(entry_price - stop_loss,   2) if direction == "long" else round(entry_price + stop_loss, 2)
-            rr_ratio    = round(target_gain / stop_loss, 1)
+            # ── Stop / target scaled to ATR; size by dollar risk ──────────────
+            stop_d, target_d = daily_picks.atr_stop_target(atr, stop_loss, target_gain)
+            quantity = daily_picks.risk_sized_quantity(stop_d, risk_dollars)
+            target = round(entry_price + target_d, 2) if direction == "long" else round(entry_price - target_d, 2)
+            stop   = round(entry_price - stop_d,   2) if direction == "long" else round(entry_price + stop_d, 2)
+            rr_ratio = round(target_d / stop_d, 1)
 
-            # ── Key support / resistance levels ───────────────────────────────
-            # Nearest round-dollar and half-dollar levels around entry
             def nearby_rounds(price, count=3):
                 base = math.floor(price)
                 levels = sorted(set(
@@ -1314,10 +1312,12 @@ def get_trade_plans(
 
             # ── Execution notes ───────────────────────────────────────────────
             notes = []
+            if vwap_source == "estimate":
+                notes.append("VWAP is an ESTIMATE until the market opens — re-check entry against live VWAP after 9:30")
             if abs(gap_pct) > 2:
                 notes.append(f"Large {gap_dir} gap ({gap_pct:+.1f}%) — wait for gap fill or continuation confirmation")
             if pm_volume > avg_volume_10 * 0.3:
-                notes.append(f"Pre-market volume {pm_volume:,} is elevated — catalyst may be present")
+                notes.append(f"Volume so far {pm_volume:,} is elevated — catalyst may be present")
             if atr < 0.50:
                 notes.append("ATR under $0.50 — stock may be too quiet for scalping today")
             if direction == "long":
@@ -1326,16 +1326,18 @@ def get_trade_plans(
             else:
                 notes.append(f"Price ${pm_price:.2f} is below VWAP zone — wait for failed bounce at ${entry_price:.2f}")
                 notes.append(f"Entry signal: rejection at ${vwap_zone_high:.2f} with volume drying up")
-            notes.append(f"Do NOT trade 9:30–9:45 — watch direction and volume first")
-            notes.append(f"Max loss on this trade: ${round(stop_loss * 200, 0):.0f} (200 shares × ${stop_loss:.2f} stop)")
+            notes.append("Do NOT trade 9:30–9:45 — watch direction and volume first")
+            notes.append(f"Max loss on this trade: ${stop_d * quantity:.0f} ({quantity} shares × ${stop_d:.2f} stop)")
 
             plans.append({
                 "symbol":         sym,
                 "direction":      direction,
                 "gap_pct":        gap_pct,
                 "gap_dir":        gap_dir,
+                "phase":          phase,
 
-                # Previous day
+                # Last completed session
+                "prev_date":      prev_date,
                 "prev_high":      prev_high,
                 "prev_low":       prev_low,
                 "prev_close":     prev_close,
@@ -1343,32 +1345,31 @@ def get_trade_plans(
                 "avg_volume_10d": avg_volume_10,
                 "atr":            atr,
 
-                # Pre-market
+                # Current
                 "pm_price":       round(pm_price, 2),
                 "pm_high":        pm_high,
                 "pm_low":         pm_low,
                 "pm_volume":      pm_volume,
 
                 # VWAP zone
-                "vwap_estimate":   vwap_estimate,
-                "vwap_zone_low":   vwap_zone_low,
-                "vwap_zone_high":  vwap_zone_high,
+                "vwap_estimate":  vwap_estimate,
+                "vwap_source":    vwap_source,
+                "vwap_zone_low":  vwap_zone_low,
+                "vwap_zone_high": vwap_zone_high,
 
                 # Trade levels
                 "entry_price":    entry_price,
                 "target_price":   target,
                 "stop_price":     stop,
-                "target_gain":    target_gain,
-                "stop_loss":      stop_loss,
+                "target_gain":    target_d,
+                "stop_loss":      stop_d,
                 "rr_ratio":       rr_ratio,
-                "quantity":       200,
-                "max_gain_200":   round(target_gain * 200, 2),
-                "max_loss_200":   round(stop_loss * 200, 2),
+                "quantity":       quantity,
+                "risk_dollars":   risk_dollars,
+                "max_gain":       round(target_d * quantity, 2),
+                "max_loss":       round(stop_d * quantity, 2),
 
-                # Levels list for chart markers
                 "key_levels":     key_levels,
-
-                # Notes
                 "notes":          notes,
             })
 
@@ -1378,6 +1379,7 @@ def get_trade_plans(
 
     return {
         "plans":     plans,
+        "phase":     phase,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 

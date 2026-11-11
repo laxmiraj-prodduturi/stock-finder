@@ -136,11 +136,12 @@ function TradePlan({ plan, loading }) {
             STEP 1 — PRE-MARKET LEVELS
           </div>
           {[
-            { label: 'Prev Close', val: `$${fmt(plan.prev_close)}`, color: '#aaa' },
+            { label: `Prev Close${plan.prev_date ? ` (${plan.prev_date.slice(5)})` : ''}`, val: `$${fmt(plan.prev_close)}`, color: '#aaa' },
             { label: 'Prev High',  val: `$${fmt(plan.prev_high)}`,  color: 'var(--green)' },
             { label: 'Prev Low',   val: `$${fmt(plan.prev_low)}`,   color: 'var(--red)' },
             { label: 'PM Price',   val: `$${fmt(plan.pm_price)}`,   color: 'var(--yellow)' },
-            { label: 'VWAP Zone',  val: `$${fmt(plan.vwap_zone_low)}–$${fmt(plan.vwap_zone_high)}`, color: '#6ec6ff' },
+            { label: plan.vwap_source === 'live' ? 'VWAP Zone (live)' : 'VWAP Zone (estimate)',
+              val: `$${fmt(plan.vwap_zone_low)}–$${fmt(plan.vwap_zone_high)}`, color: '#6ec6ff' },
           ].map(r => (
             <div key={r.label} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 12 }}>
               <span style={{ color: 'var(--muted)' }}>{r.label}</span>
@@ -155,7 +156,7 @@ function TradePlan({ plan, loading }) {
             STEP 4 — ENTRY EXECUTION
           </div>
           {[
-            { label: `${isLong ? 'BUY' : 'SELL SHORT'} 200 shares`, val: `@ $${fmt(plan.entry_price)}`, color: '#fff', bold: true },
+            { label: `${isLong ? 'BUY' : 'SELL SHORT'} ${plan.quantity} shares`, val: `@ $${fmt(plan.entry_price)}`, color: '#fff', bold: true },
             { label: 'Target (limit)',  val: `$${fmt(plan.target_price)}`, color: 'var(--green)' },
             { label: 'Stop (auto)',     val: `$${fmt(plan.stop_price)}`,   color: 'var(--red)' },
             { label: 'R:R ratio',       val: `1:${fmt(plan.rr_ratio, 1)}`, color: 'var(--yellow)' },
@@ -175,18 +176,18 @@ function TradePlan({ plan, loading }) {
             ✅ WIN — hits ${fmt(plan.target_price)}
           </div>
           <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--green)' }}>
-            +${fmt(plan.max_gain_200)}
+            +${fmt(plan.max_gain)}
           </div>
-          <div style={{ fontSize: 11, color: 'var(--muted)' }}>200 shares × ${fmt(plan.target_gain)}</div>
+          <div style={{ fontSize: 11, color: 'var(--muted)' }}>{plan.quantity} shares × ${fmt(plan.target_gain)}</div>
         </div>
         <div style={{ background: 'rgba(255,77,77,0.08)', border: '1px solid rgba(255,77,77,0.3)', borderRadius: 8, padding: '10px 12px' }}>
           <div style={{ fontSize: 12, color: 'var(--red)', fontWeight: 700, marginBottom: 4 }}>
             ❌ LOSS — hits ${fmt(plan.stop_price)}
           </div>
           <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--red)' }}>
-            −${fmt(plan.max_loss_200)}
+            −${fmt(plan.max_loss)}
           </div>
-          <div style={{ fontSize: 11, color: 'var(--muted)' }}>200 shares × ${fmt(plan.stop_loss)}</div>
+          <div style={{ fontSize: 11, color: 'var(--muted)' }}>{plan.quantity} shares × ${fmt(plan.stop_loss)}</div>
         </div>
       </div>
 
@@ -266,6 +267,14 @@ function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
           }}>
             TIER {pick.tier}
           </span>
+          {pick.status === 'watch' && (
+            <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4,
+              color: '#6ec6ff', border: '1px solid #6ec6ff' }}>WATCH</span>
+          )}
+          {pick.earnings_within_3d && (
+            <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4,
+              color: 'var(--yellow)', border: '1px solid var(--yellow)' }}>EARNINGS ≤3D</span>
+          )}
           <span style={{ marginLeft: 'auto', color: 'var(--muted)', fontSize: 13 }}>
             {expanded ? '▲' : '▼ Trade Plan'}
           </span>
@@ -280,6 +289,14 @@ function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
             <span style={{ fontSize: 17, fontWeight: 700, color: 'var(--yellow)' }}>${fmt(pick.atr)}</span>
             <span style={{ fontSize: 11, color: 'var(--muted)', marginLeft: 4 }}>ATR</span>
           </div>
+          {pick.rvol == null ? (
+            <div>
+              <span style={{ fontSize: 17, fontWeight: 700, color: '#6ec6ff' }}>{fmtPct(pick.gap_pct)}</span>
+              <span style={{ fontSize: 11, color: 'var(--muted)', marginLeft: 4 }}>
+                gap · {fmt(pick.rank_value, 1)}× ATR
+              </span>
+            </div>
+          ) : (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 120 }}>
             <span style={{ fontSize: 11, color: 'var(--muted)' }}>RVOL</span>
             <div style={{ flex: 1, height: 4, background: 'rgba(255,255,255,0.08)', borderRadius: 2 }}>
@@ -292,6 +309,7 @@ function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
               {fmt(pick.rvol, 1)}x
             </span>
           </div>
+          )}
         </div>
 
         <NewsStrip news={pick.news} />
@@ -422,13 +440,13 @@ export default function DailyPicks() {
           <div key={t} style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
             <div style={{ width: 8, height: 8, borderRadius: '50%', background: c }} />
             <span style={{ color: 'var(--muted)' }}>
-              <strong style={{ color: c }}>Tier {t}</strong> — {({S:'Every day',A:'Strong setup',B:'Catalyst',C:'Earnings'})[t]}
+              <strong style={{ color: c }}>Tier {t}</strong> — priority {({S:1,A:2,B:3,C:4})[t]}
             </span>
           </div>
         ))}
         {data && (
           <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--muted)' }}>
-            {data.excluded_count} excluded above ${maxPrice}
+            Ranked by {data.rank_basis || 'activity'} · tier breaks ties · {data.excluded_count} excluded
           </span>
         )}
       </div>
@@ -440,6 +458,18 @@ export default function DailyPicks() {
       {/* Pick cards — stacked, each expands to show trade plan */}
       {data && (
         <>
+          {data.phase === 'premarket' && (
+            <div style={{ padding: '10px 14px', marginBottom: 12, borderRadius: 8, fontSize: 13,
+              background: 'rgba(110,198,255,0.08)', border: '1px solid rgba(110,198,255,0.35)', color: '#6ec6ff' }}>
+              Pre-market watchlist — ranked by overnight gap vs ATR. Nothing is actionable until the open confirms it.
+            </div>
+          )}
+          {data.picks.length === 0 && (
+            <div style={{ padding: 16, marginBottom: 12, borderRadius: 8, fontSize: 13, color: 'var(--muted)',
+              background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.1)' }}>
+              No stocks meet today's criteria. That's a valid answer — see the excluded list for why.
+            </div>
+          )}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
             {data.picks.map((pick, i) => (
               <PickCard
