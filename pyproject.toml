@@ -33,6 +33,9 @@ api = [
     "python-jose[cryptography]>=3.3",
     "bcrypt>=4.0",
 ]
+research = [
+    "lxml>=5.0",   # only for research.data.refresh_sp1500() (reads Wikipedia tables)
+]
 
 [build-system]
 requires = ["setuptools>=42", "wheel"]

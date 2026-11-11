@@ -38,3 +38,6 @@ htmlcov/
 .vscode/
 *.swp
 *.swo
+
+# Research data cache (downloaded bars)
+research/.cache/
