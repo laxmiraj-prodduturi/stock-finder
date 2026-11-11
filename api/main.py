@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
 from datetime import datetime, time, timezone
@@ -25,7 +26,9 @@ from pydantic import BaseModel, Field
 
 from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
-from api import daily_picks
+from api import daily_picks, universe
+from api import news
+from api.alpaca import AlpacaData
 from api.autotrader import AutoTrader
 from api.paper_broker import PaperBroker
 from api.database import (
@@ -1055,50 +1058,133 @@ _TIER_LABELS = {
 def _download_bars(symbols: list[str], *, period: str, interval: str) -> dict:
     """One batched yfinance download, split per symbol (naive ET index)."""
     import yfinance as yf
+    if not symbols:
+        return {}
+    # Yahoo writes share classes with a dash (BRK-B); Alpaca/Tradier use a dot
+    yf_syms = {s.replace(".", "-"): s for s in symbols}
     try:
         df = yf.download(
-            symbols, period=period, interval=interval, group_by="ticker",
+            list(yf_syms), period=period, interval=interval, group_by="ticker",
             auto_adjust=False, progress=False, threads=True,
         )
     except Exception:
         logger.exception("yfinance download failed (%s, %s)", period, interval)
         return {}
-    return daily_picks.split_by_symbol(df, symbols)
+    return {yf_syms[k]: v for k, v in daily_picks.split_by_symbol(df, list(yf_syms)).items()}
+
+
+# Bar cache: history for completed sessions doesn't change during the day, so
+# each symbol's daily bars and prior-day 5-min bars are downloaded once per
+# ET day (daily bars again once after the close). Only today's 5-min bars are
+# fetched on every refresh. Keeps refreshes fast with a changing universe.
+_bar_cache: dict[tuple[str, str], tuple[tuple, pd.DataFrame]] = {}
+_bar_cache_lock = threading.Lock()
+
+
+def _cached_bars(symbols: list[str], *, period: str, interval: str, stamp: tuple,
+                 transform=None) -> dict:
+    with _bar_cache_lock:
+        missing = [s for s in symbols
+                   if (s, interval) not in _bar_cache or _bar_cache[(s, interval)][0] != stamp]
+    if missing:
+        fresh = _download_bars(missing, period=period, interval=interval)
+        with _bar_cache_lock:
+            for s, frame in fresh.items():
+                _bar_cache[(s, interval)] = (stamp, transform(frame) if transform else frame)
+    with _bar_cache_lock:
+        return {s: _bar_cache[(s, interval)][1] for s in symbols
+                if (s, interval) in _bar_cache and _bar_cache[(s, interval)][0] == stamp}
+
+
+def _daily_bars(symbols: list[str], now: datetime, phase: str) -> dict:
+    # Re-download once after the close so today's finished session is included
+    return _cached_bars(symbols, period="3mo", interval="1d",
+                        stamp=(now.date(), phase == "closed"))
+
+
+def _intraday_bars(symbols: list[str], now: datetime) -> dict:
+    """Prior sessions' 5-min bars (cached for the day) + today's bars (fresh)."""
+    today = now.date()
+    history = _cached_bars(
+        symbols, period="1mo", interval="5m", stamp=(today,),
+        transform=lambda f: f[pd.to_datetime(f.index).date < today],
+    )
+    todays = _download_bars(symbols, period="1d", interval="5m")
+    out = {}
+    for s in symbols:
+        parts = [f for f in (history.get(s), todays.get(s)) if f is not None and not f.empty]
+        if parts:
+            out[s] = pd.concat(parts)
+    return out
+
+
+_alpaca_client = None
+_alpaca_checked = False
+
+
+def _alpaca():
+    """Alpaca market-data client, or None when ALPACA_API_KEY/SECRET are not set."""
+    global _alpaca_client, _alpaca_checked
+    if not _alpaca_checked:
+        _alpaca_client = AlpacaData.from_env()
+        _alpaca_checked = True
+        logger.info("Alpaca market data: %s", "enabled" if _alpaca_client else "not configured")
+    return _alpaca_client
+
+
+def _batch_quotes(market, symbols: list[str], chunk: int = 150) -> dict:
+    quotes: dict = {}
+    for i in range(0, len(symbols), chunk):
+        try:
+            quotes.update(market.fetch_batch_quotes(symbols[i:i + chunk]))
+        except Exception:
+            logger.exception("quote fetch failed for %d symbols", len(symbols[i:i + chunk]))
+    return quotes
 
 
 @app.get("/picks/daily")
 def get_daily_picks(
     max_picks: int = Query(default=5, ge=1, le=10),
     max_price: float = Query(default=150.0, ge=1.0),
+    min_price: float = Query(default=universe.MIN_PRICE, ge=1.0),
     min_picks: int = Query(default=3, ge=1, le=10),
     min_rvol: float = Query(default=daily_picks.MIN_RVOL_OPEN, ge=0.0, le=10.0),
+    source: Literal["auto", "alpaca", "yahoo", "watchlist"] = Query(default="auto"),
 ):
     """
-    Rank the tiered watchlist by today's opportunity (see api/daily_picks.py).
+    Find today's in-play stocks and rank them (see api/universe.py and
+    api/daily_picks.py).
 
-    Stocks with missing/stale data, thin trading, wide spreads, or (while the
-    market is open) below-normal same-time RVOL are excluded with a reason.
-    Fewer than `min_picks` — even zero — is a valid answer. Before the open the
-    result is a watchlist ranked by overnight gap relative to ATR.
+    1. Discover: Alpaca most-actives + movers (15-min delayed on the free plan),
+       falling back to Yahoo's screener, then the fixed watchlist.
+    2. Pre-filter on real-time Tradier quotes: common stock only, price limits,
+       fresh last trade, real dollar volume today; keep the most active.
+    3. Validate and rank: enough history, true ATR, dollar volume, spread and
+       same-time RVOL; ranked by today's activity, tier only breaks ties.
+    Fewer than `min_picks` — even zero — is a valid answer.
     """
     market = _market_provider()
-    symbols = [row["symbol"] for row in _WATCHLIST_TIERS]
     tier_map = {row["symbol"]: row for row in _WATCHLIST_TIERS}
     now = datetime.now(daily_picks.ET)
     phase = daily_picks.session_phase(now)
 
-    try:
-        quotes = market.fetch_batch_quotes(symbols)
-    except Exception:
-        logger.exception("/picks/daily: quote fetch failed")
-        quotes = {}
+    disc = universe.discover(_alpaca(), _WATCHLIST_TIERS, now, source)
+    quotes = _batch_quotes(market, list(disc.symbols))
+    # Pre-market: Tradier's 'last' may not include pre-market trades — use the
+    # latest IEX trade the gapper scan found
+    for sym, price in disc.prices.items():
+        if sym in quotes:
+            quotes[sym] = {**quotes[sym], "last": price}
+    candidates, prefilter_reasons = universe.prefilter(
+        disc, quotes, phase=phase, max_price=max_price, min_price=min_price,
+    )
 
-    daily_bars = _download_bars(symbols, period="3mo", interval="1d")
-    intraday_bars = _download_bars(symbols, period="1mo", interval="5m") if phase == "open" else {}
+    daily_bars = _daily_bars(candidates, now, phase)
+    intraday_bars = _intraday_bars(candidates, now) if phase == "open" else {}
 
     eligible, excluded = [], []
-    for sym in symbols:
-        meta = tier_map[sym]
+    for sym in candidates:
+        meta = tier_map.get(sym, {"tier": None, "tier_weight": 0})
         row = daily_picks.evaluate_symbol(
             symbol=sym,
             tier=meta["tier"],
@@ -1108,6 +1194,7 @@ def get_daily_picks(
             intraday=intraday_bars.get(sym),
             now=now,
             max_price=max_price,
+            min_price=min_price,
             min_rvol=min_rvol,
         )
         if row["eligible"]:
@@ -1119,11 +1206,12 @@ def get_daily_picks(
     for p in picks:
         p.pop("eligible", None)
         p.pop("reason", None)
-        p["tier_label"] = _TIER_LABELS[p["tier"]]
+        p["tier_label"] = _TIER_LABELS.get(p["tier"]) if p["tier"] else None
+        p["sources"] = disc.symbols.get(p["symbol"], [])
         p["score"] = p["rank_value"]
 
     # Verified context for the selected names (does not affect ranking)
-    _enrich_picks_with_news(picks)
+    news_sources = _enrich_picks_with_news(picks, now)
     _flag_earnings(picks)
 
     return {
@@ -1132,6 +1220,15 @@ def get_daily_picks(
         "below_min_picks": len(picks) < min_picks,
         "phase":          phase,
         "rank_basis":     picks[0]["rank_basis"] if picks else None,
+        "universe": {
+            "source":       disc.source,
+            "as_of":        disc.as_of,
+            "note":         disc.note,
+            "discovered":   len(disc.symbols),
+            "candidates":   len(candidates),
+            "prefiltered_out": dict(prefilter_reasons.most_common()),
+        },
+        "news_sources":   news_sources,
         "excluded_count": len(excluded),
         "excluded":       excluded,
         "max_price":      max_price,
@@ -1154,51 +1251,38 @@ def _flag_earnings(picks: list[dict]) -> None:
                 pick["earnings_within_3d"] = None
 
 
-def _fetch_news_for_symbol(symbol: str) -> list[dict]:
-    """Fetch up to 3 recent news headlines for a symbol via Tavily REST API."""
-    api_key = os.environ.get("TAVILY_API_KEY", "")
-    if not api_key:
-        return []
-    try:
-        resp = requests.post(
-            "https://api.tavily.com/search",
-            json={
-                "api_key": api_key,
-                "query": f"{symbol} stock news today",
-                "search_depth": "basic",
-                "max_results": 3,
-                "include_answer": False,
-            },
-            timeout=8,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        return [
-            {
-                "title":     r.get("title", ""),
-                "url":       r.get("url", ""),
-                "published": r.get("published_date", ""),
-                "snippet":   r.get("content", "")[:200],
-            }
-            for r in data.get("results", [])
-        ]
-    except Exception:
-        logger.warning("Tavily news fetch failed for %s", symbol)
-        return []
+def _enrich_picks_with_news(picks: list[dict], now: datetime | None = None) -> dict:
+    """Attach SEC filings (verified catalysts) and headlines to each pick.
 
-
-def _enrich_picks_with_news(picks: list[dict]) -> None:
-    """Fetch news for all picks in parallel and attach to each pick in-place."""
+    Returns {"headlines": [providers used], "filings": "sec" | None} for the
+    response. See api/news.py for the provider order.
+    """
     if not picks:
-        return
+        return {"headlines": [], "filings": None}
+    now = now or datetime.now(daily_picks.ET)
+    since = news.default_since(now)
+    providers = news.headline_providers(_alpaca())
+    used: set[str] = set()
+    edgar_ok = True
+
+    def for_pick(pick: dict) -> None:
+        nonlocal edgar_ok
+        items, provider = news.first_headlines(pick["symbol"], since, providers)
+        pick["news"] = items
+        pick["news_provider"] = provider
+        if provider:
+            used.add(provider)
+        try:
+            pick["filings"] = news.edgar().current_reports(pick["symbol"], since)[:3]
+        except Exception as exc:
+            logger.warning("EDGAR lookup failed for %s: %s", pick["symbol"], exc)
+            pick["filings"] = []
+            edgar_ok = False
+        news.summarize(pick)
+
     with ThreadPoolExecutor(max_workers=len(picks)) as ex:
-        futures = {ex.submit(_fetch_news_for_symbol, p["symbol"]): p for p in picks}
-        for future in as_completed(futures):
-            pick = futures[future]
-            try:
-                pick["news"] = future.result()
-            except Exception:
-                pick["news"] = []
+        list(ex.map(for_pick, picks))
+    return {"headlines": sorted(used), "filings": "sec" if edgar_ok else None}
 
 
 @app.get("/picks/plan")

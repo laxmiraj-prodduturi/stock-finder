@@ -233,6 +233,14 @@ function NewsStrip({ news }) {
           }}
         >
           <span style={{ color: 'rgba(110,198,255,0.7)', marginRight: 5 }}>›</span>
+          {item.source === 'sec' && (
+            <span style={{ color: '#bf5af2', fontWeight: 700, marginRight: 5 }}>SEC</span>
+          )}
+          {item.published && item.source !== 'web' && !Number.isNaN(Date.parse(item.published)) && (
+            <span style={{ color: 'var(--muted)', marginRight: 5 }}>
+              {new Date(item.published).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}
+            </span>
+          )}
           {item.title}
         </a>
       ))}
@@ -243,7 +251,7 @@ function NewsStrip({ news }) {
 // ── Pick Card ──────────────────────────────────────────────────────────────
 
 function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
-  const tierColor = TIER_COLOR[pick.tier] || 'var(--muted)'
+  const tierColor = TIER_COLOR[pick.tier] || '#6ec6ff'
   const tierBg    = TIER_BG[pick.tier]    || 'rgba(255,255,255,0.05)'
 
   return (
@@ -261,15 +269,42 @@ function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
           <span style={{ fontSize: 16, fontWeight: 700, color: '#fff' }}>#{rank} {pick.symbol}</span>
-          <span style={{
-            fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4,
-            background: tierBg, color: tierColor, border: `1px solid ${tierColor}`,
-          }}>
-            TIER {pick.tier}
-          </span>
+          {pick.tier && (
+            <span style={{
+              fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4,
+              background: tierBg, color: tierColor, border: `1px solid ${tierColor}`,
+            }}>
+              TIER {pick.tier}
+            </span>
+          )}
+          {(pick.sources || []).filter(s => s !== 'watchlist').map(s => (
+            <span key={s} style={{ fontSize: 10, padding: '2px 6px', borderRadius: 4,
+              color: 'rgba(255,255,255,0.6)', border: '1px solid rgba(255,255,255,0.2)' }}>
+              {s.toUpperCase()}
+            </span>
+          ))}
+          {(pick.catalysts || []).map(c => {
+            // SEC-filed catalysts are verified; headline keyword tags are not
+            const verified = (pick.verified_catalysts || []).includes(c)
+            return (
+              <span key={c}
+                title={verified ? 'From an SEC 8-K/6-K filing' : 'Keyword tag from a headline (unverified)'}
+                style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4,
+                  color: verified ? '#fff' : '#bf5af2', border: '1px solid #bf5af2',
+                  background: verified ? 'rgba(191,90,242,0.35)' : 'transparent' }}>
+                {verified ? '✓ ' : ''}{c.toUpperCase()}
+              </span>
+            )
+          })}
           {pick.status === 'watch' && (
             <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4,
               color: '#6ec6ff', border: '1px solid #6ec6ff' }}>WATCH</span>
+          )}
+          {pick.status === 'actionable' && (
+            <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4,
+              color: 'var(--green)', border: '1px solid var(--green)' }}>
+              ACTIONABLE {pick.setup?.direction === 'short' ? '▼' : '▲'}
+            </span>
           )}
           {pick.earnings_within_3d && (
             <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4,
@@ -312,7 +347,16 @@ function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
           )}
         </div>
 
-        <NewsStrip news={pick.news} />
+        {pick.setup?.reason && (
+          <div style={{ marginTop: 8, fontSize: 12,
+            color: pick.status === 'actionable' ? 'var(--green)' : 'var(--muted)' }}>
+            {pick.status === 'actionable'
+              ? `${pick.setup.setup === 'orb_breakout' ? 'Opening-range breakout' : 'VWAP pullback'}: ${pick.setup.reason}`
+              : `Waiting: ${pick.setup.reason}`}
+          </div>
+        )}
+
+        <NewsStrip news={[...(pick.filings || []), ...(pick.news || [])]} />
       </div>
 
       {/* Expanded trade plan */}
@@ -398,7 +442,7 @@ export default function DailyPicks() {
         <div>
           <div style={{ fontSize: 22, fontWeight: 700, color: '#fff' }}>Daily Pick</div>
           <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 4 }}>
-            Best stocks for today · tap any card to see the full entry plan
+            Today's in-play stocks · tap any card to see the full entry plan
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -458,6 +502,24 @@ export default function DailyPicks() {
       {/* Pick cards — stacked, each expands to show trade plan */}
       {data && (
         <>
+          {data.universe && (
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 10 }}>
+              Universe: <strong style={{ color: '#fff' }}>
+                {({ alpaca: 'Alpaca screener', yahoo: 'Yahoo screener', watchlist: 'fixed watchlist' })[data.universe.source]}
+              </strong>
+              {data.universe.as_of && data.universe.source === 'alpaca' && (
+                <> as of {new Date(data.universe.as_of).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} (15-min delayed)</>
+              )}
+              {' · '}{data.universe.discovered} found → {data.universe.candidates} candidates → {data.pick_count} picks
+              {data.news_sources && (
+                <> · news: {[data.news_sources.filings && 'SEC filings', ...(data.news_sources.headlines || [])]
+                  .filter(Boolean).join(' + ') || 'none'}</>
+              )}
+              {data.universe.note && (
+                <div style={{ color: 'var(--yellow)', marginTop: 4 }}>{data.universe.note}</div>
+              )}
+            </div>
+          )}
           {data.phase === 'premarket' && (
             <div style={{ padding: '10px 14px', marginBottom: 12, borderRadius: 8, fontSize: 13,
               background: 'rgba(110,198,255,0.08)', border: '1px solid rgba(110,198,255,0.35)', color: '#6ec6ff' }}>
@@ -493,7 +555,7 @@ export default function DailyPicks() {
             <div style={{ flex: 1, fontSize: 13 }}>
               <span style={{ color: 'var(--muted)' }}>Today: </span>
               {data.picks.map(p => {
-                const c = TIER_COLOR[p.tier] || '#fff'
+                const c = (p.tier && TIER_COLOR[p.tier]) || '#fff'
                 return <span key={p.symbol} style={{ marginRight: 10, fontWeight: 700, color: c }}>{p.symbol}</span>
               })}
             </div>

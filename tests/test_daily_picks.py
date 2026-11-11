@@ -167,3 +167,56 @@ def test_one_cent_spread_is_never_too_wide():
     r = evaluate(quote={"last": 10.0, "bid": 9.99, "ask": 10.00}, daily=daily,
                  intraday=make_intraday(NOW_OPEN, today_mult=2))
     assert r["eligible"] is True
+
+
+# ── Setup confirmation ────────────────────────────────────────────────────────
+
+def bars_from(closes, highs=None, lows=None, vol=1000.0, start="2026-11-11 09:30"):
+    idx = pd.date_range(start, periods=len(closes), freq="5min")
+    closes = np.asarray(closes, dtype=float)
+    highs = np.asarray(highs if highs is not None else closes + 0.1, dtype=float)
+    lows = np.asarray(lows if lows is not None else closes - 0.1, dtype=float)
+    return pd.DataFrame({"Open": closes, "High": highs, "Low": lows, "Close": closes, "Volume": vol}, index=idx)
+
+
+def test_setup_waits_for_opening_range():
+    assert dp.setup_state(bars_from([10, 10.1, 10.2]), atr=1.0)["reason"] == "opening range still forming"
+
+
+def test_fresh_orb_breakout_is_actionable():
+    s = dp.setup_state(bars_from([10.0, 10.1, 10.0, 10.05, 10.5]), atr=1.0)
+    assert s["state"] == "actionable" and s["setup"] == "orb_breakout" and s["direction"] == "long"
+    assert s["trigger"] == pytest.approx(10.2)  # opening-range high
+
+
+def test_short_orb_breakout_is_actionable():
+    s = dp.setup_state(bars_from([10.0, 9.9, 10.0, 9.95, 9.5]), atr=1.0)
+    assert s["state"] == "actionable" and s["direction"] == "short"
+
+
+def test_extended_breakout_waits_for_pullback():
+    # Broke out 6 bars ago and kept running far above VWAP → not fresh, no pullback yet
+    closes = [10.0, 10.1, 10.0, 10.5, 10.8, 11.1, 11.4, 11.7, 12.0]
+    s = dp.setup_state(bars_from(closes), atr=1.0)
+    assert s["state"] == "watch" and s["direction"] == "long"
+    assert "pullback" in s["reason"]
+
+
+def test_vwap_pullback_in_uptrend_is_actionable():
+    closes = [10.0, 10.1, 10.0, 10.5, 10.8, 11.0, 11.1, 11.0, 10.9]
+    lows = [c - 0.1 for c in closes]
+    lows[-1] = 10.55  # dips to ~VWAP (≈10.6) and closes back above
+    s = dp.setup_state(bars_from(closes, lows=lows), atr=1.0)
+    assert s["state"] == "actionable" and s["setup"] == "vwap_pullback" and s["direction"] == "long"
+
+
+def test_chop_around_vwap_is_watch():
+    closes = [10.0, 10.1, 9.9, 10.05, 9.95, 10.05, 9.95, 10.05, 9.97]
+    s = dp.setup_state(bars_from(closes), atr=1.0)
+    assert s["state"] == "watch" and "chopping" in s["reason"]
+
+
+def test_todays_bars_excludes_unclosed_bar():
+    intr = make_intraday(NOW_OPEN)
+    b = dp.todays_bars(intr, NOW_OPEN)
+    assert pd.to_datetime(b.index).max() == pd.Timestamp("2026-11-11 10:55")
