@@ -33,6 +33,13 @@ MIN_HISTORY_DAYS = 15
 MIN_DOLLAR_VOLUME = 20_000_000      # 20-day average $ volume
 MAX_SPREAD_ATR_FRACTION = 0.025     # spread must be < 10% of a 0.25×ATR stop
 MIN_RVOL_OPEN = 1.0                 # below-normal activity is not "in play"
+# Safeguards: names whose moves a 0.25×ATR stop can't contain
+MAX_GAP_PCT = 30.0                  # |gap| above this: frequent halts, stops gap through
+MAX_ATR_PCT = 10.0                  # daily range above 10% of price: same problem
+# A buyout target trades heavily but barely moves: the price is tied to the deal
+PINNED_MIN_GAP_PCT = 10.0
+PINNED_MAX_RANGE_ATR = 0.3          # today's range under 0.3×ATR after a 10%+ gap
+PINNED_MIN_BARS = 6                 # judge only after 30 minutes of trading
 RVOL_LOOKBACK_DAYS = 14
 
 # Trade-plan defaults (used by /picks/plan)
@@ -207,6 +214,11 @@ def evaluate_symbol(
     gap_pct = (last - prev_close) / prev_close * 100 if prev_close else 0.0
     spread = (q["ask"] - q["bid"]) if q["bid"] and q["ask"] else None
 
+    if abs(gap_pct) > MAX_GAP_PCT:
+        return reject(f"gap {gap_pct:+.1f}% beyond ±{MAX_GAP_PCT:.0f}% (halt risk; stops can gap through)")
+    if atr / last * 100 > MAX_ATR_PCT:
+        return reject(f"ATR {atr / last * 100:.1f}% of price above {MAX_ATR_PCT:.0f}% (too volatile for the stop)")
+
     if phase == "open":
         rvol = same_time_rvol(intraday, now)
         if rvol is None:
@@ -216,9 +228,15 @@ def evaluate_symbol(
         # A one-cent spread is the minimum possible, so never reject that
         if spread is not None and spread > max(0.011, MAX_SPREAD_ATR_FRACTION * atr):
             return reject(f"spread ${spread:.2f} too wide for ATR ${atr:.2f}")
+        bars = todays_bars(intraday, now)
+        if (abs(gap_pct) >= PINNED_MIN_GAP_PCT and len(bars) >= PINNED_MIN_BARS
+                and float(bars["High"].max() - bars["Low"].min()) < PINNED_MAX_RANGE_ATR * atr):
+            return reject(f"gap {gap_pct:+.1f}% but range only "
+                          f"{float(bars['High'].max() - bars['Low'].min()):.2f} vs ATR {atr:.2f} "
+                          "(moves like a pinned deal target)")
         rank_value = rvol
         rank_basis = "same-time RVOL"
-        setup = setup_state(todays_bars(intraday, now), atr)
+        setup = setup_state(bars, atr)
     elif phase == "closed":
         rvol = full_day_rvol(hist)
         rank_value = rvol or 0.0

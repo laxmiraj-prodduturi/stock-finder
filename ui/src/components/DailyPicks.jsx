@@ -262,6 +262,54 @@ function NewsStrip({ news }) {
   )
 }
 
+// ── AI Research Note (research only — not a trade signal) ─────────────────
+
+const CATALYST_LABEL = {
+  earnings: 'Earnings', guidance: 'Guidance', fda_regulatory: 'FDA / regulatory',
+  contract_partnership: 'Contract / partnership', m_and_a: 'M&A', analyst_action: 'Analyst action',
+  offering_dilution: 'Offering / dilution', product: 'Product', management_change: 'Management change',
+  legal: 'Legal', sector_or_market: 'Sector / market move', other: 'Other', none_found: 'No catalyst found',
+}
+
+function ResearchNote({ note }) {
+  if (!note || note.status === 'disabled' || note.status === 'missing') return null
+  const box = {
+    marginTop: 10, padding: '8px 10px', borderRadius: 6, fontSize: 12, lineHeight: 1.45,
+    background: 'rgba(110,198,255,0.05)', border: '1px solid rgba(110,198,255,0.18)',
+  }
+  const label = <span style={{ fontSize: 10, fontWeight: 700, color: '#6ec6ff', marginRight: 6 }}>AI RESEARCH</span>
+  if (note.status === 'pending') return <div style={box}>{label}<span style={{ color: 'var(--muted)' }}>reading headlines and filings…</span></div>
+  if (note.status === 'no_sources') return <div style={box}>{label}<span style={{ color: 'var(--muted)' }}>{note.summary}</span></div>
+  if (note.status === 'limit') return <div style={box}>{label}<span style={{ color: 'var(--muted)' }}>{note.reason}</span></div>
+  if (note.status === 'error') return <div style={box}>{label}<span style={{ color: 'var(--muted)' }}>unavailable right now</span></div>
+  return (
+    <div style={box} onClick={e => e.stopPropagation()}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+        {label}
+        <span style={{ fontWeight: 700, color: '#fff' }}>{CATALYST_LABEL[note.catalyst_type] || note.catalyst_type}</span>
+        <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4,
+          color: note.catalyst_confirmed ? '#30d158' : '#ffb340',
+          border: `1px solid ${note.catalyst_confirmed ? '#30d158' : '#ffb340'}` }}>
+          {note.catalyst_confirmed ? 'confirmed by source' : 'unconfirmed'}
+        </span>
+        {(note.risk_flags || []).map(f => (
+          <span key={f} style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, color: 'var(--red)', border: '1px solid var(--red)' }}>
+            {f.replace(/_/g, ' ')}
+          </span>
+        ))}
+      </div>
+      <div style={{ color: 'rgba(255,255,255,0.85)' }}>
+        {note.summary}
+        {(note.sources || []).map(src => (
+          <a key={src.id} href={src.url} target="_blank" rel="noopener noreferrer" title={src.title}
+            style={{ color: '#6ec6ff', marginLeft: 4, textDecoration: 'none' }}>[{src.id}]</a>
+        ))}
+      </div>
+      {note.open_questions && <div style={{ color: 'var(--muted)', marginTop: 3 }}>To check: {note.open_questions}</div>}
+    </div>
+  )
+}
+
 // ── Pick Card ──────────────────────────────────────────────────────────────
 
 function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
@@ -367,6 +415,8 @@ function PickCard({ pick, rank, plan, planLoading, expanded, onExpand }) {
           </div>
         )}
 
+        <ResearchNote note={pick.research} />
+
         <NewsStrip news={[...(pick.filings || []), ...(pick.news || [])]} />
       </div>
 
@@ -410,6 +460,27 @@ export default function DailyPicks() {
   }, [maxPrice, maxPicks])
 
   useEffect(() => { fetchPicks() }, [fetchPicks])
+
+  // Research notes are written in the background; poll only the pending ones
+  useEffect(() => {
+    const pending = [...(data?.setups || []), ...(data?.watchlist || [])]
+      .filter(p => p.research?.status === 'pending').map(p => p.symbol)
+    if (!pending.length) return
+    const t = setTimeout(async () => {
+      try {
+        const r = await window.fetch(`/picks/research?symbols=${pending.join(',')}`)
+        if (!r.ok) return
+        const { notes, usage } = await r.json()
+        const patch = p => (notes[p.symbol] && notes[p.symbol].status !== 'missing' ? { ...p, research: notes[p.symbol] } : p)
+        setData(d => d && ({
+          ...d, research: usage,
+          setups: (d.setups || []).map(patch), watchlist: (d.watchlist || []).map(patch),
+          picks: (d.picks || []).map(patch),
+        }))
+      } catch { /* retry on next data change */ }
+    }, 3000)
+    return () => clearTimeout(t)
+  }, [data])
 
   function toggleExpand(sym) {
     setExpandedSym(prev => prev === sym ? null : sym)
@@ -522,6 +593,13 @@ export default function DailyPicks() {
               ))}
               {data.news_sources?.filings_unavailable && (
                 <div style={{ marginTop: 4 }}>SEC filings off: {data.news_sources.filings_unavailable}</div>
+              )}
+              {data.research && (
+                <div style={{ marginTop: 4 }}>
+                  {data.research.enabled
+                    ? `AI research (research only, not a trade signal): ${data.research.calls_today}/${data.research.max_calls} notes today · ~$${data.research.est_cost_today.toFixed(3)}`
+                    : `AI research off: ${data.research.disabled_reason}`}
+                </div>
               )}
             </div>
           )}

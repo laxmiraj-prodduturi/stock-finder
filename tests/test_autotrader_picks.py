@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, time, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -67,6 +68,10 @@ def pick(symbol="ACME", direction="long", price=10.40, atr=1.0, state="setup_det
     }
 
 
+SECTORS: dict = {}
+REGIME = SimpleNamespace(stand_down=False, vix=15.0)
+
+
 @pytest.fixture
 def env(monkeypatch):
     journal = []
@@ -77,6 +82,13 @@ def env(monkeypatch):
     monkeypatch.setattr(at, "auto_position_close", lambda *a, **k: None)
     monkeypatch.setattr(at, "auto_position_update_execution", lambda *a, **k: None)
     monkeypatch.setattr(at, "validate_order", lambda **kw: {"allowed": True, "reasons": []})
+    # No network in tests: sector lookups and the VIX gate are stubbed
+    monkeypatch.setattr(at, "_fetch_symbol_meta", lambda sym: {"sector": SECTORS.get(sym)})
+    monkeypatch.setattr(at.MarketRegime, "get_regime", lambda self: REGIME)
+    monkeypatch.delenv("AUTOPILOT_PICKS_ALLOW_SHORTS", raising=False)
+    monkeypatch.delenv("AUTOPILOT_PICKS_MAX_PER_SECTOR", raising=False)
+    SECTORS.clear()
+    REGIME.stand_down, REGIME.vix = False, 15.0
     return journal
 
 
@@ -389,3 +401,61 @@ def test_resolve_endpoint_requires_confirm_and_closes_row(monkeypatch):
     assert c.post("/auto/positions/nope/resolve", json={"confirm": True}).status_code == 404
     r = c.post("/auto/positions/e9/resolve", json={"confirm": True})
     assert r.status_code == 200 and closed == [("e9", "manual_resolved")]
+
+
+# ── Safeguards ───────────────────────────────────────────────────────────────
+
+def short_pick(gap=-4.0):
+    p = pick(direction="short", price=10.40)
+    p["gap_pct"] = gap
+    return p
+
+
+def test_short_setups_are_off_by_default(env):
+    b = Broker()
+    t = trader(snap(short_pick()), broker=b)
+    t._picks_cycle()
+    assert b.limit_orders == []
+    assert "short setups are off" in t._last_picks["decisions"][0]["reasons"][0]
+    cand = [j for j in env if j["event_type"] == "pick_candidate"][0]
+    assert cand["status"] == "skipped" and "short setups are off" in cand["reasons"][0]
+
+
+def test_shorts_when_enabled_skip_likely_ssr(env, monkeypatch):
+    monkeypatch.setenv("AUTOPILOT_PICKS_ALLOW_SHORTS", "true")
+    b = Broker()
+    t = trader(snap(short_pick(gap=-12.0)), market=Market(bid=10.40, ask=10.41), broker=b)
+    t._picks_cycle()
+    assert b.limit_orders == [] and "short-sale restriction" in t._last_picks["decisions"][0]["reasons"][0]
+    t2 = trader(snap(short_pick(gap=-4.0)), market=Market(bid=10.40, ask=10.41), broker=b)
+    t2._picks_cycle()
+    assert b.limit_orders and b.limit_orders[0][1] == "sell_short"
+
+
+def test_market_stand_down_blocks_entries(env):
+    REGIME.stand_down, REGIME.vix = True, 38.0
+    b = Broker()
+    t = trader(snap(pick()), broker=b)
+    t._picks_cycle()
+    assert b.limit_orders == [] and "stand-down (VIX 38.0)" in t._last_picks["decisions"][0]["reasons"][0]
+
+
+def test_regime_outage_does_not_block(env, monkeypatch):
+    def boom(self):
+        raise RuntimeError("vix down")
+    monkeypatch.setattr(at.MarketRegime, "get_regime", boom)
+    b = Broker()
+    trader(snap(pick()), broker=b)._picks_cycle()
+    assert len(b.limit_orders) == 1
+
+
+def test_sector_limit(env):
+    SECTORS.update({"AAA": "Technology", "BBB": "Technology", "ACME": "Technology", "ZZZ": "Energy"})
+    b = Broker()
+    t = trader(snap(pick(), pick(symbol="ZZZ")), broker=b)
+    t._trailing_stops["AAA"] = {"side": "buy"}
+    t._pending_entries["p1"] = {"symbol": "BBB"}
+    t._picks_cycle()
+    decisions = {d["symbol"]: d for d in t._last_picks["decisions"]}
+    assert "already 2 position(s) in Technology (AAA, BBB)" in decisions["ACME"]["reasons"][0]
+    assert decisions["ZZZ"]["decision"] == "entered"

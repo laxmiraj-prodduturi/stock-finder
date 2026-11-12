@@ -6,7 +6,7 @@ all call this, so a card, its plan and any order come from the same quotes,
 bars, setup and moment in time.
 
     discover → real-time quote pre-filter → validate & rank → setup → plan
-    (→ news/SEC context for the page; AutoPilot skips that)
+    (→ news/SEC context and AI research notes for the page; AutoPilot skips both)
 
 Market-wide discovery needs Tradier quotes (security type, last-trade time,
 bid/ask). Without Tradier the snapshot falls back to the fixed watchlist and
@@ -22,7 +22,7 @@ from typing import Dict, List, Optional
 
 import pandas as pd
 
-from api import daily_picks, market_calendar, news, universe
+from api import daily_picks, market_calendar, news, pick_research, universe
 from api.alpaca import AlpacaData
 
 logger = logging.getLogger(__name__)
@@ -216,8 +216,14 @@ def build_snapshot(
     watchlist = [r for r in ranked if r["status"] != daily_picks.SETUP_DETECTED][:max_picks]
 
     news_sources = None
+    research_usage = None
     if with_context:
         news_sources = enrich_with_context(setups + watchlist, now, alpaca)
+        # Research only: notes are written in the background and shown on the
+        # page. Nothing in ranking, plans or AutoPilot reads them.
+        for pick in setups + watchlist:
+            pick["research"] = pick_research.request(pick, now)
+        research_usage = pick_research.usage()
 
     return {
         "snapshot_at": now.isoformat(timespec="seconds"),
@@ -232,6 +238,7 @@ def build_snapshot(
         "universe": universe_report(disc, now, len(candidates), prefilter_reasons),
         "quote_source": "tradier" if has_full_quotes(market) else "yahoo",
         "news_sources": news_sources,
+        "research": research_usage,
         "warnings": warnings,
         "excluded_count": len(excluded),
         "excluded": excluded,

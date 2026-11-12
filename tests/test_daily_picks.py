@@ -319,3 +319,40 @@ def test_todays_bars_excludes_unclosed_bar():
     intr = make_intraday(NOW_OPEN)
     b = dp.todays_bars(intr, NOW_OPEN)
     assert pd.to_datetime(b.index).max() == pd.Timestamp("2026-11-11 10:55")
+
+
+# ── Safeguards: moves a 0.25×ATR stop can't contain ──────────────────────────
+
+def test_extreme_gap_is_excluded():
+    r = evaluate(quote={"last": 70.0, "bid": 69.99, "ask": 70.01, "volume": 1e6},
+                 intraday=make_intraday(NOW_OPEN, today_mult=3))
+    assert not r["eligible"] and "halt risk" in r["reason"]
+
+
+def test_extreme_volatility_is_excluded():
+    daily = make_daily(NOW_OPEN)
+    daily["High"], daily["Low"] = 50 * 1.07, 50 * 0.93   # ATR 14% of price
+    r = evaluate(daily=daily, intraday=make_intraday(NOW_OPEN, today_mult=3))
+    assert not r["eligible"] and "too volatile" in r["reason"]
+
+
+def _gapped_up(now, high, low):
+    intraday = make_intraday(now, today_mult=3)
+    today = pd.to_datetime(intraday.index).date == now.date()
+    intraday.loc[today, "High"], intraday.loc[today, "Low"], intraday.loc[today, "Close"] = high, low, 56.0
+    return evaluate(quote={"last": 56.0, "bid": 55.99, "ask": 56.01, "volume": 1e6},
+                    intraday=intraday, now=now)
+
+
+def test_gap_with_no_range_looks_like_a_pinned_deal_target():
+    r = _gapped_up(NOW_OPEN, high=56.05, low=55.95)        # 12% gap, range 0.10 vs ATR 2
+    assert not r["eligible"] and "pinned deal target" in r["reason"]
+
+
+def test_gap_with_a_real_range_is_kept():
+    assert _gapped_up(NOW_OPEN, high=58.0, low=54.0)["eligible"]
+
+
+def test_pinned_check_waits_for_30_minutes():
+    early = datetime(2026, 11, 11, 9, 50, tzinfo=ET)
+    assert _gapped_up(early, high=56.05, low=55.95)["eligible"]

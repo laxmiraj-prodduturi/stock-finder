@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import os
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -82,6 +83,9 @@ _TERMINAL_NO_MORE_FILLS = {"filled", "canceled", "cancelled", "expired", "reject
 # Wait this long for it to appear in the order list before assuming it did not.
 UNCERTAIN_EXIT_GRACE_SECONDS = 60
 MAX_EXIT_ATTEMPTS = 3
+# Daily Picks safeguards (see AutoTrader._pick_safeguards)
+PICKS_SSR_DROP_PCT = 10.0      # Rule 201 triggers at a 10% drop from the prior close
+PICKS_MAX_PER_SECTOR = 2
 
 # Sectors confirmed by research to have reliable intraday momentum + orderly execution.
 # ETFs (SPY, QQQ) return sector=None from yfinance and are always allowed.
@@ -1544,6 +1548,45 @@ class AutoTrader:
                 },
             )
 
+    def _pick_safeguards(self, pick: dict, long: bool) -> Optional[str]:
+        """Checks that don't need a quote. Returns the skip reason, or None.
+
+        - Shorts are off unless AUTOPILOT_PICKS_ALLOW_SHORTS=true: borrow
+          availability isn't checked and paper mode doesn't model it.
+        - Even when on, a stock already down ≥ PICKS_SSR_DROP_PCT from the prior
+          close is likely under the short-sale restriction (Rule 201).
+        - Market stand-down: same VIX gate as the scalp strategy.
+        - At most AUTOPILOT_PICKS_MAX_PER_SECTOR open/pending positions per
+          sector (0 = no limit), so one theme can't fill every slot.
+        """
+        if not long:
+            if os.environ.get("AUTOPILOT_PICKS_ALLOW_SHORTS", "").strip().lower() != "true":
+                return "short setups are off (set AUTOPILOT_PICKS_ALLOW_SHORTS=true to allow)"
+            gap = float(pick.get("gap_pct") or 0)
+            if gap <= -PICKS_SSR_DROP_PCT:
+                return f"down {gap:.1f}% from the prior close: short-sale restriction likely"
+
+        try:
+            regime = self._regime.get_regime()
+            if regime.stand_down:
+                return f"market stand-down (VIX {regime.vix or 0:.1f})"
+        except Exception:
+            # Soft gate: a VIX outage shouldn't stop trading; the risk limits still apply
+            logger.warning("AutoTrader: market regime unavailable for the picks gate")
+
+        try:
+            max_sector = int(os.environ.get("AUTOPILOT_PICKS_MAX_PER_SECTOR", PICKS_MAX_PER_SECTOR))
+        except ValueError:
+            max_sector = PICKS_MAX_PER_SECTOR
+        if max_sector > 0:
+            sector = _fetch_symbol_meta(pick["symbol"]).get("sector")
+            if sector:
+                held = set(self._trailing_stops) | {e["symbol"] for e in self._pending_entries.values()}
+                same = sorted(s for s in held if _fetch_symbol_meta(s).get("sector") == sector)
+                if len(same) >= max_sector:
+                    return f"already {len(same)} position(s) in {sector} ({', '.join(same)})"
+        return None
+
     def _decide_pick(self, pick: dict):
         """Re-check a detected setup against a fresh quote; place the entry if it
         still holds. Returns (decision, reasons, extra)."""
@@ -1562,6 +1605,9 @@ class AutoTrader:
         long = plan["direction"] == "long"
         side = "buy" if long else "sell_short"
         sgn = 1 if long else -1
+        guard = self._pick_safeguards(pick, long)
+        if guard:
+            return "skipped", [guard], {}
         quote = self._market.fetch_premarket_snapshot(symbol)
         bid, ask = _safe_decimal(quote.get("bid")), _safe_decimal(quote.get("ask"))
         q = {"bid": str(bid) if bid else None, "ask": str(ask) if ask else None}

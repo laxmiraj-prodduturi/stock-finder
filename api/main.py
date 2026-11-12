@@ -1115,6 +1115,15 @@ def get_daily_picks(
     return snap
 
 
+@app.get("/picks/research")
+def get_pick_research(symbols: str = Query(..., description="Comma-separated list of symbols")):
+    """AI research notes started by /picks/daily (research only, never a trade signal).
+    The page polls this while a note is pending."""
+    from api import pick_research
+    syms = [s.strip().upper() for s in symbols.split(",") if s.strip()][:20]
+    return {"notes": {s: pick_research.note_for(s) for s in syms}, "usage": pick_research.usage()}
+
+
 @app.get("/picks/plan")
 def get_trade_plans(
     symbols: str = Query(..., description="Comma-separated list of symbols"),
