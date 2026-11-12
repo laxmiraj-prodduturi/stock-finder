@@ -744,6 +744,154 @@ function SessionHeader({ status, onStop, loading }) {
 
 // ── Paper History ──────────────────────────────────────────────────────────
 
+function fmtR(r, sign = true) {
+  if (r == null) return '—'
+  return `${sign && r > 0 ? '+' : ''}${Number(r).toFixed(2)}R`
+}
+
+const VERDICT_STYLE = {
+  collecting: { color: '#6ec6ff', label: 'Collecting data' },
+  meets_bar:  { color: '#30d158', label: 'Meets the go-live bar' },
+  below_bar:  { color: 'var(--red)', label: 'Below the go-live bar' },
+}
+
+function PaperReport() {
+  const [report, setReport] = useState(null)
+  const [show, setShow] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(null)
+
+  async function load() {
+    setLoading(true)
+    setError(null)
+    try {
+      const r = await fetch('/auto/paper-report?weeks=12')
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      setReport(await r.json())
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function toggle() {
+    if (!show && report === null) load()
+    setShow(v => !v)
+  }
+
+  const o = report?.overall || {}
+  const v = VERDICT_STYLE[report?.verdict] || VERDICT_STYLE.collecting
+  const tile = (label, value, color) => (
+    <div style={{ minWidth: 110, padding: '8px 10px', border: '1px solid var(--border)', borderRadius: 6 }}>
+      <div style={{ fontSize: 11, color: 'var(--muted)' }}>{label}</div>
+      <div style={{ fontSize: 16, fontWeight: 700, color: color || 'var(--text)' }}>{value}</div>
+    </div>
+  )
+
+  return (
+    <div className="ap-section">
+      <div className="ap-section-title" onClick={toggle}
+        style={{ cursor: 'pointer', userSelect: 'none', display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span>Daily Picks Paper Results</span>
+        {report && <span className="ap-badge">{o.trades || 0} trades</span>}
+        <span style={{ marginLeft: 'auto', color: 'var(--muted)', fontSize: 12 }}>{show ? '▲ hide' : '▼ show'}</span>
+        {show && (
+          <button className="ap-btn ap-btn--ghost" style={{ fontSize: 11, padding: '2px 8px' }}
+            onClick={e => { e.stopPropagation(); load() }}>↻ refresh</button>
+        )}
+      </div>
+
+      {show && (
+        <div>
+          {loading && <div className="ap-empty">Loading…</div>}
+          {error && <div className="ap-empty" style={{ color: 'var(--red)' }}>{error}</div>}
+          {report && !loading && (
+            <>
+              <div style={{ padding: '8px 12px', borderRadius: 6, border: `1px solid ${v.color}`, marginBottom: 10 }}>
+                <div style={{ fontWeight: 700, color: v.color }}>{v.label}</div>
+                <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{report.verdict_detail}</div>
+                <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>
+                  Bar: {report.bar.min_trades}+ trades over {report.bar.min_trading_days}+ trading days, average
+                  ≥ +{report.bar.target_avg_r}R per trade after a {report.bar.cost_haircut_r}R cost haircut.
+                  1R = the dollars a trade risked (stop distance × shares).
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                {tile('Trades', `${o.trades || 0} / ${report.bar.min_trades}`)}
+                {tile('Trading days', `${report.trading_days} / ${report.bar.min_trading_days}`)}
+                {tile('Win rate', o.trades ? `${Math.round(o.win_rate * 100)}%` : '—')}
+                {tile('Avg per trade', o.trades ? `${fmtR(o.avg_r)}${o.avg_r_stderr != null ? ` ±${o.avg_r_stderr.toFixed(2)}` : ''}` : '—',
+                  o.avg_r > 0 ? 'var(--green)' : o.avg_r < 0 ? 'var(--red)' : null)}
+                {tile('After costs', o.trades ? fmtR(o.avg_r_after_costs) : '—',
+                  o.avg_r_after_costs > 0 ? 'var(--green)' : o.avg_r_after_costs < 0 ? 'var(--red)' : null)}
+                {tile('Total P&L', o.trades ? fmtMoney(o.total_pnl) : '—', plColor(o.total_pnl))}
+                {tile('Max drawdown', o.trades ? fmtR(o.max_drawdown_r) : '—')}
+              </div>
+
+              {report.non_alpaca_days.length > 0 && (
+                <div style={{ fontSize: 12, color: '#ffb340', marginBottom: 8 }}>
+                  Fallback stock list used on {report.non_alpaca_days.join(', ')}: those days don't fully test the strategy.
+                </div>
+              )}
+
+              {report.weekly.length > 0 && (
+                <div className="ap-table-wrap" style={{ marginBottom: 10 }}>
+                  <table className="ap-table">
+                    <thead><tr><th>Week of</th><th>Trades</th><th>Win rate</th><th>Avg</th><th>Total</th><th>P&L</th><th>Drawdown</th></tr></thead>
+                    <tbody>
+                      {report.weekly.map(w => (
+                        <tr key={w.week_of}>
+                          <td>{w.week_of}</td><td>{w.trades}</td><td>{Math.round(w.win_rate * 100)}%</td>
+                          <td style={{ color: plColor(w.avg_r) }}>{fmtR(w.avg_r)}</td>
+                          <td style={{ color: plColor(w.total_r) }}>{fmtR(w.total_r)}</td>
+                          <td style={{ color: plColor(w.total_pnl) }}>{fmtMoney(w.total_pnl)}</td>
+                          <td>{fmtR(w.max_drawdown_r)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 24, fontSize: 12 }}>
+                {Object.keys(report.by_exit_reason).length > 0 && (
+                  <div>
+                    <div style={{ fontWeight: 700, marginBottom: 4 }}>By exit</div>
+                    {Object.entries(report.by_exit_reason).map(([k, g]) => (
+                      <div key={k}>{k}: {g.trades} trades, {fmtR(g.avg_r)} avg</div>
+                    ))}
+                  </div>
+                )}
+                {Object.keys(report.by_setup).length > 0 && (
+                  <div>
+                    <div style={{ fontWeight: 700, marginBottom: 4 }}>By setup</div>
+                    {Object.entries(report.by_setup).map(([k, g]) => (
+                      <div key={k}>{k.replace(/_/g, ' ')}: {g.trades} trades, {fmtR(g.avg_r)} avg</div>
+                    ))}
+                  </div>
+                )}
+                <div>
+                  <div style={{ fontWeight: 700, marginBottom: 4 }}>Setups skipped, by reason</div>
+                  {Object.keys(report.skips).length === 0
+                    ? <div style={{ color: 'var(--muted)' }}>None yet</div>
+                    : Object.entries(report.skips).map(([k, n]) => <div key={k}>{k}: {n}</div>)}
+                </div>
+              </div>
+              {report.entries_without_exit > 0 && (
+                <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 8 }}>
+                  {report.entries_without_exit} entr{report.entries_without_exit === 1 ? 'y' : 'ies'} not closed yet (still open, or never filled).
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function PaperHistory() {
   const [sessions, setSessions] = useState(null)
   const [expanded, setExpanded] = useState(null)
@@ -990,6 +1138,8 @@ export default function AutoPilot() {
       )}
 
       <JournalFeed events={journal} />
+
+      <PaperReport />
 
       <PaperHistory />
     </div>

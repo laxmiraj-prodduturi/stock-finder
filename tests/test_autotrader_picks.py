@@ -459,3 +459,26 @@ def test_sector_limit(env):
     decisions = {d["symbol"]: d for d in t._last_picks["decisions"]}
     assert "already 2 position(s) in Technology (AAA, BBB)" in decisions["ACME"]["reasons"][0]
     assert decisions["ZZZ"]["decision"] == "entered"
+
+
+# ── No penny stocks ──────────────────────────────────────────────────────────
+
+def test_penny_stock_is_skipped_before_ordering(env):
+    b = Broker()
+    p = pick(price=4.20, atr=0.4)
+    t = trader(snap(p), market=Market(bid=4.19, ask=4.20), broker=b)
+    t._picks_cycle()
+    assert b.limit_orders == [] and "no penny stocks" in t._last_picks["decisions"][0]["reasons"][0]
+
+
+def test_hard_floor_refuses_any_entry_and_config_can_only_raise_it(env, monkeypatch):
+    b = Broker()
+    t = trader(snap(), broker=b)
+    assert t._place_entry("ACME", "buy", Decimal("4.99"), Decimal("4.80"), quantity=10) is None
+    assert b.limit_orders == []
+    monkeypatch.setenv("AUTOPILOT_MIN_PRICE", "1")
+    assert at.min_entry_price() == Decimal("5")
+    monkeypatch.setenv("AUTOPILOT_MIN_PRICE", "10")
+    assert t._place_entry("ACME", "buy", Decimal("8"), Decimal("7.5"), quantity=10) is None
+    assert t._place_entry("ACME", "buy", Decimal("12"), Decimal("11.5"), quantity=10)
+    assert len(b.limit_orders) == 1

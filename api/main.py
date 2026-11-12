@@ -7,7 +7,7 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Dict, List, Literal
@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
-from api import daily_picks, market_calendar, picks_service, universe
+from api import autopilot_schedule, daily_picks, market_calendar, paper_report, picks_service, universe
 from api.alpaca import AlpacaData
 from api.autotrader import AutoTrader
 from api.paper_broker import PaperBroker
@@ -85,7 +85,14 @@ async def lifespan(app: FastAPI):
     init_db()
     if _tradier_key:  # holidays and early closes for session detection
         market_calendar.configure(TradierMarketProvider(api_key=_tradier_key)._get)
+    scheduler = None
+    if autopilot_schedule.enabled():
+        scheduler = asyncio.create_task(_autopilot_schedule_loop())
+        logger.info("AutoPilot daily paper schedule is on (starts %s ET on trading days)",
+                    autopilot_schedule.start_time().strftime("%H:%M"))
     yield
+    if scheduler:
+        scheduler.cancel()
 
 app = FastAPI(title="Stock Finder API", version="0.1.0", lifespan=lifespan)
 
@@ -986,6 +993,52 @@ async def start_auto_session(request: AutoSessionStartRequest):
     )
     await _autotrader.start()
     return _autotrader.status()
+
+
+_scheduled_trader = None   # the AutoTrader the schedule started, if any
+
+
+async def _autopilot_schedule_loop() -> None:
+    """See api/autopilot_schedule.py. Checks every 30 s; never raises."""
+    global _scheduled_trader
+    started_on = None
+    retry_after = None
+    while True:
+        try:
+            now = datetime.now(daily_picks.ET)
+            running = _autotrader is not None and _autotrader._running
+            ours = running and _autotrader is _scheduled_trader
+            action = autopilot_schedule.decide(
+                now, market_calendar.session_hours(now.date()),
+                running=running, ours_running=ours, started_on=started_on)
+            if action and action[0] == "start" and (retry_after is None or now >= retry_after):
+                try:
+                    await start_auto_session(AutoSessionStartRequest(**action[1]))
+                    _scheduled_trader = _autotrader
+                    started_on, retry_after = now.date(), None
+                    journal_add(event_type="auto_schedule", status="started", payload=action[1])
+                    logger.info("AutoPilot schedule: started the daily paper session %s", action[1])
+                except HTTPException as exc:
+                    if exc.status_code == 409:      # someone already started one
+                        started_on = now.date()
+                    else:
+                        retry_after = now + timedelta(minutes=5)
+                        logger.error("AutoPilot schedule: start refused (%s): %s", exc.status_code, exc.detail)
+            elif action and action[0] == "stop":
+                await stop_auto_session(AutoSessionStopRequest(flatten=True))
+                journal_add(event_type="auto_schedule", status="stopped", payload={})
+                logger.info("AutoPilot schedule: stopped the daily paper session")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("AutoPilot schedule error")
+        await asyncio.sleep(30)
+
+
+@app.get("/auto/paper-report")
+def get_paper_report(weeks: int = Query(default=12, ge=1, le=52)):
+    """Daily Picks paper results in R, weekly and overall, with the go-live verdict."""
+    return paper_report.build(weeks=weeks)
 
 
 @app.post("/auto/session/stop")

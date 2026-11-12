@@ -50,6 +50,12 @@ def test_prefilter_drops_etfs_warrants_and_bad_prices():
     assert reasons["no quote"] == 1
 
 
+def test_prefilter_drops_otc_listings():
+    quotes = {"LIST": {**q(), "exch": "Q"}, "OTCQ": {**q(), "exch": "V"}, "OTBB": {**q(), "exch": "U"}}
+    keep, reasons = run(disc(*quotes), quotes)
+    assert keep == ["LIST"] and reasons["OTC listing"] == 2
+
+
 def test_share_class_symbols_are_kept():
     keep, _ = run(disc("BRK.B"), {"BRK.B": q(last=140.0, desc="Berkshire Hathaway Inc Class B")})
     assert keep == ["BRK.B"]

@@ -61,7 +61,7 @@ echo "==> [2/5] Install / update Python dependencies"
 "${PIP}" install --quiet \
     fastapi \
     "uvicorn[standard]" \
-    anthropic \
+    "anthropic>=0.111" \
     python-dotenv \
     "sqlalchemy>=2.0" \
     pymysql \

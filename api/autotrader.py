@@ -86,6 +86,16 @@ MAX_EXIT_ATTEMPTS = 3
 # Daily Picks safeguards (see AutoTrader._pick_safeguards)
 PICKS_SSR_DROP_PCT = 10.0      # Rule 201 triggers at a 10% drop from the prior close
 PICKS_MAX_PER_SECTOR = 2
+# No penny stocks: the SEC line is $5. AUTOPILOT_MIN_PRICE can raise the floor, never lower it.
+PENNY_STOCK_FLOOR = Decimal("5")
+
+
+def min_entry_price() -> Decimal:
+    try:
+        configured = Decimal(os.environ.get("AUTOPILOT_MIN_PRICE", "") or PENNY_STOCK_FLOOR)
+    except Exception:
+        configured = PENNY_STOCK_FLOOR
+    return max(PENNY_STOCK_FLOOR, configured)
 
 # Sectors confirmed by research to have reliable intraday momentum + orderly execution.
 # ETFs (SPY, QQQ) return sector=None from yfinance and are always allowed.
@@ -693,6 +703,13 @@ class AutoTrader:
         with self._execution_lock:
             if not self._accepting_entries or self._execution_halted:
                 logger.warning("AutoTrader: entry blocked by execution gate for %s", symbol)
+                return None
+            floor = min_entry_price()
+            if Decimal(str(entry_price)) < floor:
+                # Last line of defence for every strategy, whatever the caller checked
+                logger.warning("AutoTrader: %s entry %s below the $%s floor — refused", symbol, entry_price, floor)
+                journal_add(event_type="auto_entry_blocked", status="refused", symbol=symbol, side=side,
+                            price=entry_price, reasons=[f"price below the ${floor} minimum (no penny stocks)"])
                 return None
             return self._place_entry_locked(
                 symbol, side, entry_price, initial_stop,
@@ -1538,6 +1555,7 @@ class AutoTrader:
                 reasons=reasons,
                 payload={
                     "snapshot_at": snap.get("snapshot_at"),
+                    "paper_mode": self._paper_mode,
                     "universe": (snap.get("universe") or {}).get("source"),
                     "rvol": pick.get("rvol"),
                     "atr": pick.get("atr"),
@@ -1614,6 +1632,8 @@ class AutoTrader:
         px = ask if long else bid
         if not bid or not ask or not px:
             return "skipped", ["no live bid/ask"], {"quote": q}
+        if px < min_entry_price():
+            return "skipped", [f"price {px} below the ${min_entry_price()} minimum (no penny stocks)"], {"quote": q}
         max_entry = Decimal(str(plan["max_entry"]))
         stop_price = Decimal(str(plan["stop_price"]))
         if sgn * (px - max_entry) > 0:

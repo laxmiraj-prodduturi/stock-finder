@@ -34,7 +34,10 @@ from api import daily_picks as dp
 logger = logging.getLogger(__name__)
 
 # Pre-filter defaults
-MIN_PRICE = 5.0
+MIN_PRICE = 5.0                         # SEC "penny stock" line; AutoPilot enforces it again at order time
+# Tradier exchange codes for over-the-counter quotes (OTCBB, other OTC):
+# thin, loosely regulated, and where most penny stocks trade
+OTC_EXCHANGES = {"U", "V"}
 MIN_TODAY_DOLLAR_VOLUME = 5_000_000     # $ traded so far today (while open)
 MAX_QUOTE_AGE_SECONDS = 600             # last trade older than this while open → stale/halted
 MAX_CANDIDATES = 60                     # cap before the (slower) bar downloads
@@ -232,6 +235,9 @@ def prefilter(
             continue
         if _NOT_COMMON.search(q.get("description") or "") or _NOT_COMMON_SUFFIX.search(sym):
             reasons["warrant / unit / right / preferred"] += 1
+            continue
+        if str(q.get("exch") or "").upper() in OTC_EXCHANGES:
+            reasons["OTC listing"] += 1
             continue
         nq = dp.normalize_quote(q)
         last = nq["last"]

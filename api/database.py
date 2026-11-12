@@ -364,6 +364,22 @@ def journal_events_since(event_type: str | tuple[str, ...], status: str, since: 
         return [journal_row(r) for r in rows]
 
 
+def journal_events_of_types(event_type: str | tuple[str, ...], since: datetime) -> list[dict]:
+    """Every journal event of these types since a time (any status), oldest first."""
+    with Session(engine) as s:
+        rows = (
+            s.execute(
+                select(TradeJournalEvent)
+                .where(TradeJournalEvent.event_type.in_(_event_types(event_type)))
+                .where(TradeJournalEvent.created_at >= since)
+                .order_by(TradeJournalEvent.created_at)
+            )
+            .scalars()
+            .all()
+        )
+        return [journal_row(r) for r in rows]
+
+
 def journal_last_symbol_event(symbol: str, event_type: str | tuple[str, ...], status: str) -> dict | None:
     with Session(engine) as s:
         event = (
