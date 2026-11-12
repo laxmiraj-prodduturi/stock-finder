@@ -1,0 +1,39 @@
+# Stock Finder on the shared Lightsail server, next to lease-manager.
+#
+#   cd ~/stockfinder/deploy/lightsail && docker compose up -d --build
+#
+# It joins lease-manager's Docker network so lease-manager's Caddy can proxy
+# https://stocks.<domain> to it. Only Caddy is reachable from outside.
+# Secrets come from ./.env (copied from the laptop, never committed).
+name: stockfinder
+
+services:
+  # Named "stockfinder", not "app": the shared network already has an "app"
+  # (lease-manager), and two services with one name would split traffic.
+  stockfinder:
+    build:
+      context: ../..
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      APP_ENV: production            # secure session cookie
+      MYSQL_URL: sqlite:////data/stockfinder.db
+      AUTOPILOT_AUTOSTART: "true"    # daily paper session, see api/autopilot_schedule.py
+    volumes:
+      - data:/data
+    # Leaves room for lease-manager on a 2 GB server.
+    mem_limit: 700m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks: [shared]
+
+volumes:
+  data:
+
+networks:
+  shared:
+    name: lease-manager_default
+    external: true

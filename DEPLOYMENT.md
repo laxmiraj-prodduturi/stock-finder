@@ -1,6 +1,68 @@
 # Stock Finder — Deployment & Infrastructure
 
-## AWS Instance
+## Current: shared Lightsail server (since Nov 2026)
+
+The EC2 instance below no longer exists (instance, Elastic IP and schedules
+are gone). Stock Finder now runs in Docker on the **lease-manager-prod**
+Lightsail instance, next to the property app.
+
+| Field | Value |
+|---|---|
+| Instance | `lease-manager-prod`, Lightsail `small_3_0` (2 vCPU, 2 GB RAM), us-east-1, Ubuntu 24.04 |
+| IP | `100.59.178.174` (static) |
+| SSH | `ssh -i ~/.ssh/laxmi-personal ubuntu@100.59.178.174` |
+| URL | `https://stocks.propzeniq.com` (needs the DNS record and Caddy block below) |
+| Code | `~/stockfinder` on the server; secrets in `~/stockfinder/deploy/lightsail/.env` |
+| Database | SQLite in the Docker volume `stockfinder_data` (`/data/stockfinder.db`) |
+| Memory cap | 700 MB (`mem_limit`), so lease-manager always keeps its share |
+| Runs | 24/7 (no start/stop schedule); AutoPilot paper autostart is on |
+
+**Deploy** (from the laptop, outside 09:15–16:10 ET when possible):
+
+```bash
+scripts/deploy-lightsail.sh              # tests, UI build, ship, restart, wait for healthy
+scripts/deploy-lightsail.sh --push-env   # also replaces the server .env with your local one (MYSQL_URL dropped)
+```
+
+**How it's wired:** the container joins lease-manager's Docker network
+(`lease-manager_default`), and lease-manager's Caddy (which owns ports
+80/443 and HTTPS) proxies `stocks.propzeniq.com` to `stockfinder:8000`.
+Nothing of lease-manager is changed except one Caddyfile block:
+
+```caddy
+# Stock Finder (separate app in ~/stockfinder on this server)
+stocks.{$DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		-Server
+	}
+	reverse_proxy stockfinder:8000 {
+		flush_interval -1   # live updates (server-sent events)
+	}
+}
+```
+
+That Caddyfile is deployed from the lease-manager repo
+(`internal-tools/lease-manager/deploy/Caddyfile`), so the block must be
+committed there too, or the next lease-manager deploy removes it.
+
+**Useful commands on the server**
+
+```bash
+cd ~/stockfinder/deploy/lightsail
+docker compose logs -f --tail 100        # app logs
+docker compose restart                   # restart Stock Finder only
+docker stats --no-stream; free -m        # memory check
+```
+
+**Rollback:** snapshot `lease-manager-prod-before-stockfinder-2026-11-11`
+was taken before the install. To remove Stock Finder only:
+`cd ~/stockfinder/deploy/lightsail && docker compose down` (add `-v` to
+also delete its database), then remove the Caddy block.
+
+## Old: AWS EC2 instance (deleted)
 
 | Field | Value |
 |---|---|
@@ -52,11 +114,10 @@ aws ec2 stop-instances  --instance-ids i-07a6434db14d346ac --region us-east-1
 
 ## AutoPilot Paper Trading (Daily Picks)
 
-AutoPilot runs inside the API process, so it trades only while the instance and
-the `stockfinder` service are up. The instance schedule above (starts 9:00 ET,
-stops 21:00 ET) covers the trading day.
+AutoPilot runs inside the API process, so it trades only while the server and
+the app are up. On the Lightsail server it runs 24/7.
 
-**Keys in `/opt/stockfinder/.env`**
+**Keys in the server `.env`** (Lightsail: `~/stockfinder/deploy/lightsail/.env`)
 
 | Variable | Needed for |
 |---|---|

@@ -21,6 +21,7 @@ load_dotenv(Path(__file__).parent.parent / ".env")
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
@@ -107,11 +108,26 @@ app.add_middleware(
 # ── Auth routes skipped by middleware ─────────────────────────────────────────
 _PUBLIC_PATHS = {"/health", "/auth/login", "/auth/logout", "/auth/me"}
 
+# Built React UI, served by the API itself when UI_DIST is set (the Docker
+# deploy). On EC2, nginx serves ui/dist instead and UI_DIST is unset.
+_UI_DIST = Path(os.environ["UI_DIST"]) if os.environ.get("UI_DIST") else None
+
+
+def _is_ui_path(path: str) -> bool:
+    """The login page and its assets must load before anyone is signed in."""
+    if _UI_DIST is None:
+        return False
+    if path == "/" or path.startswith("/assets/"):
+        return True
+    name = path.lstrip("/")
+    return "/" not in name and (_UI_DIST / name).is_file()  # favicon etc.
+
+
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("APP_ENV", "").lower() not in {"prod", "production"}:
         return await call_next(request)
-    if request.url.path in _PUBLIC_PATHS:
+    if request.url.path in _PUBLIC_PATHS or _is_ui_path(request.url.path):
         return await call_next(request)
     token = request.cookies.get("session_token")
     if not token or not decode_token(token):
@@ -1436,3 +1452,8 @@ def reorder_screener(body: TickerListBody):
     tickers = _clean_tickers(body.tickers)
     screener_reorder(tickers)
     return {"tickers": screener_list()}
+
+
+# Mounted last so every API route above takes precedence.
+if _UI_DIST is not None and _UI_DIST.is_dir():
+    app.mount("/", StaticFiles(directory=_UI_DIST, html=True), name="ui")
