@@ -48,6 +48,22 @@ That Caddyfile is deployed from the lease-manager repo
 (`internal-tools/lease-manager/deploy/Caddyfile`), so the block must be
 committed there too, or the next lease-manager deploy removes it.
 
+**Analytics data and nightly backup** (see `api/analytics.py`)
+
+- Recorded during the day in the same SQLite database: `scan_round` (every
+  Daily Picks scan), `position_mark` (open positions, once a minute).
+- 20 minutes after each close the app fills `pick_outcome` (what every
+  entered or skipped setup did next, from Tradier 1-minute bars) and
+  `daily_summary`, then uploads a gzip copy of the database to
+  `s3://stockfinder-backups-664418979724/stockfinder/daily/<date>.db.gz`.
+- The bucket is private, encrypted and versioned (overwritten copies kept 30
+  days). The server's IAM user `stockfinder-backup` may only upload there.
+  Its key is installed with `scripts/install-backup-key.sh` (rotate: run it
+  again, then delete the old key in IAM); `--push-env` keeps it.
+- On the laptop: `scripts/pull-backup.sh [date]` → `backups/stockfinder-<date>.db`.
+- Rerun a day by hand (about 20 days back):
+  `docker exec stockfinder-stockfinder-1 python -m api.analytics run-daily 2026-11-12`
+
 **Useful commands on the server**
 
 ```bash

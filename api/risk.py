@@ -104,12 +104,17 @@ def validate_order(
     portfolio_payload: dict,
     config: RiskConfig | None = None,
     held_positions: int = 0,
+    held_symbols: set[str] | None = None,
 ) -> dict:
     """Validate an order against risk limits.
 
     held_positions: open positions that have no working order at the broker
     (e.g. AutoPilot positions protected by a software trailing stop). They
     count toward max_concurrent_trades alongside open orders.
+
+    held_symbols: symbols of open positions, used instead of held_positions.
+    Concurrent trades are then counted per symbol, so a position and its own
+    broker exit orders (stop and target legs) count as one trade, not three.
     """
     cfg = config or load_risk_config()
     symbol = symbol.upper()
@@ -136,7 +141,11 @@ def validate_order(
         reasons.append(f"Projected position {projected_qty:g} exceeds max position size {cfg.max_position_size}")
 
     open_orders = active_orders(orders_response)
-    concurrent = len(open_orders) + held_positions
+    if held_symbols is not None:
+        order_symbols = {str(o.get("symbol", "")).upper() for o in open_orders}
+        concurrent = len(order_symbols | {s.upper() for s in held_symbols})
+    else:
+        concurrent = len(open_orders) + held_positions
     if concurrent >= cfg.max_concurrent_trades:
         reasons.append(
             f"Open orders + positions ({concurrent}) reached max concurrent trades {cfg.max_concurrent_trades}"

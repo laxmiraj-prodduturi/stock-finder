@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
-from api import autopilot_schedule, daily_picks, market_calendar, paper_report, picks_service, universe
+from api import analytics, autopilot_schedule, daily_picks, market_calendar, paper_report, picks_service, universe
 from api.alpaca import AlpacaData
 from api.autotrader import AutoTrader
 from api.paper_broker import PaperBroker
@@ -91,9 +91,15 @@ async def lifespan(app: FastAPI):
         scheduler = asyncio.create_task(_autopilot_schedule_loop())
         logger.info("AutoPilot daily paper schedule is on (starts %s ET on trading days)",
                     autopilot_schedule.start_time().strftime("%H:%M"))
+    daily_job = None
+    if _tradier_key and os.environ.get("ANALYTICS_DAILY", "true").strip().lower() not in {"0", "false", "no"}:
+        daily_job = asyncio.create_task(_analytics_daily_loop())
+        logger.info("Analytics: daily outcomes + S3 backup run 20 min after each close (bucket: %s)",
+                    os.environ.get("BACKUP_S3_BUCKET") or "not set, backup skipped")
     yield
-    if scheduler:
-        scheduler.cancel()
+    for task in (scheduler, daily_job):
+        if task:
+            task.cancel()
 
 app = FastAPI(title="Stock Finder API", version="0.1.0", lifespan=lifespan)
 
@@ -1049,6 +1055,28 @@ async def _autopilot_schedule_loop() -> None:
         except Exception:
             logger.exception("AutoPilot schedule error")
         await asyncio.sleep(30)
+
+
+async def _analytics_daily_loop() -> None:
+    """See api/analytics.py: pick outcomes, daily summary, S3 backup. Checks every 5 min; never raises."""
+    done_on, attempts = None, 0
+    while True:
+        try:
+            now = datetime.now(daily_picks.ET)
+            if analytics.daily_job_due(now, market_calendar.session_hours(now.date()), done_on):
+                if await asyncio.to_thread(analytics.already_done, now.date()):
+                    done_on = now.date()
+                else:
+                    result = await asyncio.to_thread(analytics.run_daily, now.date())
+                    attempts += 1
+                    # A failed backup is retried at the next two checks, then left for tomorrow
+                    if "backup_error" not in result or attempts >= 3:
+                        done_on, attempts = now.date(), 0
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Analytics daily job error")
+        await asyncio.sleep(300)
 
 
 @app.get("/auto/paper-report")

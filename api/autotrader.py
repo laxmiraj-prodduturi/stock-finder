@@ -38,6 +38,7 @@ import asyncio
 import logging
 import threading
 import os
+import time as _time
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -59,6 +60,7 @@ from api.database import (
     paper_trade_close,
     paper_trade_close_all_open,
 )
+from api.analytics import record_position_mark, record_scan_round
 from api.market_regime import MarketRegime
 from api.risk import compute_exit_prices, load_risk_config, minimal_portfolio, validate_order
 from stock_finder import Scanner, ScanConfig, ScanMode
@@ -668,7 +670,7 @@ class AutoTrader:
             },
             orders_response=orders_resp,
             portfolio_payload=portfolio,
-            held_positions=len(self._trailing_stops),
+            held_symbols=set(self._trailing_stops),
         )
 
         if not risk["allowed"]:
@@ -1412,6 +1414,7 @@ class AutoTrader:
                 if last is None:
                     continue
                 ts["last"] = last
+                record_position_mark(symbol, ts, quote)
                 # exit_uncertain: an earlier exit may be live at the broker;
                 # _resolve_uncertain_exits decides whether another is safe.
                 if ts.get("broker_protected") or ts.get("exit_submitted") or ts.get("exit_uncertain"):
@@ -1512,11 +1515,28 @@ class AutoTrader:
     # ── daily_picks strategy ──────────────────────────────────────────────────
 
     def _picks_cycle(self) -> None:
-        """Build the Daily Picks snapshot and act on detected setups."""
+        """Build the Daily Picks snapshot, act on detected setups, record the round."""
+        started = _time.monotonic()
+        snap = None
+        try:
+            snap = self._picks_cycle_decide()
+        finally:
+            if snap is not None:
+                try:
+                    regime = self._regime.get_regime().to_dict()
+                except Exception:
+                    regime = None
+                record_scan_round(
+                    strategy=self._strategy, paper_mode=self._paper_mode, snapshot=snap,
+                    decisions=(self._last_picks or {}).get("decisions") or [], regime=regime,
+                    duration_ms=int((_time.monotonic() - started) * 1000))
+
+    def _picks_cycle_decide(self) -> Optional[dict]:
+        """Returns the snapshot it acted on, or None when past the last entry time."""
         now_et = datetime.now(_ET)
         if now_et.time() >= self._last_entry_time:
             logger.debug("AutoTrader: past last entry time %s — no new entries", self._last_entry_time)
-            return
+            return None
         snap = self._picks_snapshot()
         setups = snap.get("setups") or []
         self._last_picks = {
@@ -1529,7 +1549,7 @@ class AutoTrader:
             "decisions": [],
         }
         if snap.get("phase") != "open":
-            return
+            return snap
         for pick in setups:
             try:
                 decision, reasons, extra = self._decide_pick(pick)
@@ -1565,6 +1585,7 @@ class AutoTrader:
                     "quote": extra.get("quote"),
                 },
             )
+        return snap
 
     def _pick_safeguards(self, pick: dict, long: bool) -> Optional[str]:
         """Checks that don't need a quote. Returns the skip reason, or None.
@@ -1650,7 +1671,11 @@ class AutoTrader:
         if day_pnl <= -max_loss:
             return "skipped", [f"AutoPilot day P&L {day_pnl:.2f} breached max loss -{max_loss:.2f}"], {"quote": q}
 
-        quantity = int(plan["quantity"])
+        # The plan sizes for a fixed $ risk; a tight stop on a cheap stock can ask
+        # for more shares than allowed. Cap it (risking less) rather than skip.
+        quantity = min(int(plan["quantity"]), load_risk_config().max_position_size)
+        if quantity < 1:
+            return "skipped", ["plan quantity below 1 share"], {"quote": q}
         try:
             orders_resp = self._broker.fetch_orders()
             balances = self._broker.fetch_balances()
@@ -1662,7 +1687,7 @@ class AutoTrader:
             quote={"bid": float(bid), "ask": float(ask), "volume": pick.get("avg_volume") or 0},
             orders_response=orders_resp,
             portfolio_payload=minimal_portfolio(balances, positions_resp),
-            held_positions=len(self._trailing_stops),
+            held_symbols=set(self._trailing_stops),
         )
         if not risk["allowed"]:
             return "skipped", risk["reasons"], {"quote": q}

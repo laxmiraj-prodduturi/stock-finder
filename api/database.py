@@ -143,6 +143,103 @@ class PaperTrade(Base):
     exit_time      = Column(DateTime, nullable=True)
 
 
+# ── Long-term analytics (written by api/analytics.py) ─────────────────────────
+
+class ScanRound(Base):
+    """One AutoPilot Daily Picks scan, including rounds that found nothing."""
+    __tablename__ = "scan_round"
+    id            = Column(Integer, primary_key=True, autoincrement=True)
+    created_at    = Column(DateTime, default=datetime.utcnow, index=True)   # naive UTC
+    trade_date    = Column(String(10), nullable=False, index=True)          # ET date
+    strategy      = Column(String(32), nullable=True)
+    paper_mode    = Column(Boolean, nullable=True)
+    phase         = Column(String(16), nullable=True)
+    universe      = Column(String(32), nullable=True)
+    snapshot_at   = Column(String(40), nullable=True)
+    watchlist_count = Column(Integer, nullable=False, default=0)
+    setups_count  = Column(Integer, nullable=False, default=0)
+    entered       = Column(Integer, nullable=False, default=0)
+    skipped       = Column(Integer, nullable=False, default=0)
+    failed        = Column(Integer, nullable=False, default=0)
+    duration_ms   = Column(Integer, nullable=True)
+    decisions     = Column(Text, nullable=True)    # JSON [{symbol, decision, reason}]
+    regime        = Column(Text, nullable=True)    # JSON market regime snapshot
+    warnings      = Column(Text, nullable=True)    # JSON list
+
+
+class PositionMark(Base):
+    """Price of an open AutoPilot position, about once a minute."""
+    __tablename__ = "position_mark"
+    id             = Column(Integer, primary_key=True, autoincrement=True)
+    created_at     = Column(DateTime, default=datetime.utcnow, index=True)  # naive UTC
+    entry_order_id = Column(String(64), nullable=True, index=True)
+    symbol         = Column(String(16), nullable=False, index=True)
+    side           = Column(String(16), nullable=True)
+    quantity       = Column(Integer, nullable=True)
+    entry_price    = Column(Numeric(12, 4), nullable=True)
+    stop_price     = Column(Numeric(12, 4), nullable=True)
+    target_price   = Column(Numeric(12, 4), nullable=True)
+    last           = Column(Numeric(12, 4), nullable=True)
+    bid            = Column(Numeric(12, 4), nullable=True)
+    ask            = Column(Numeric(12, 4), nullable=True)
+    unrealized_pnl = Column(Numeric(12, 2), nullable=True)   # at the exit side of the book
+    r_multiple     = Column(Numeric(8, 3), nullable=True)    # move from entry in units of planned risk
+
+
+class PickOutcome(Base):
+    """What a pick candidate (entered or skipped) did after the decision, from 1-min bars."""
+    __tablename__ = "pick_outcome"
+    id            = Column(Integer, primary_key=True, autoincrement=True)
+    journal_id    = Column(Integer, nullable=False, unique=True, index=True)  # trade_journal pick_candidate row
+    trade_date    = Column(String(10), nullable=False, index=True)
+    symbol        = Column(String(16), nullable=False, index=True)
+    direction     = Column(String(8), nullable=True)
+    status        = Column(String(32), nullable=True)      # entered | skipped | failed
+    skip_category = Column(String(80), nullable=True)
+    setup         = Column(String(32), nullable=True)
+    decided_at    = Column(DateTime, nullable=True)        # naive UTC
+    entry_price   = Column(Numeric(12, 4), nullable=True)
+    stop_price    = Column(Numeric(12, 4), nullable=True)
+    target_price  = Column(Numeric(12, 4), nullable=True)
+    price_15m     = Column(Numeric(12, 4), nullable=True)
+    price_30m     = Column(Numeric(12, 4), nullable=True)
+    price_60m     = Column(Numeric(12, 4), nullable=True)
+    close_price   = Column(Numeric(12, 4), nullable=True)
+    r_30m         = Column(Numeric(8, 3), nullable=True)
+    r_60m         = Column(Numeric(8, 3), nullable=True)
+    r_close       = Column(Numeric(8, 3), nullable=True)
+    mfe_r         = Column(Numeric(8, 3), nullable=True)   # best move in R before the plan exit
+    mae_r         = Column(Numeric(8, 3), nullable=True)   # worst move in R before the plan exit
+    first_hit     = Column(String(16), nullable=True)      # target | stop | neither | no_data
+    minutes_to_hit = Column(Integer, nullable=True)
+    plan_r        = Column(Numeric(8, 3), nullable=True)   # R the fixed plan would have made
+    bars          = Column(Integer, nullable=True)
+    computed_at   = Column(DateTime, default=datetime.utcnow)
+
+
+class DailySummary(Base):
+    """One row per trading day (ET)."""
+    __tablename__ = "daily_summary"
+    id             = Column(Integer, primary_key=True, autoincrement=True)
+    trade_date     = Column(String(10), nullable=False, unique=True, index=True)
+    trades         = Column(Integer, nullable=False, default=0)
+    wins           = Column(Integer, nullable=False, default=0)
+    losses         = Column(Integer, nullable=False, default=0)
+    realized_pnl   = Column(Numeric(12, 2), nullable=True)
+    total_r        = Column(Numeric(8, 3), nullable=True)
+    scan_rounds    = Column(Integer, nullable=False, default=0)
+    setups_seen    = Column(Integer, nullable=False, default=0)
+    entered        = Column(Integer, nullable=False, default=0)
+    skipped        = Column(Integer, nullable=False, default=0)
+    skip_reasons   = Column(Text, nullable=True)   # JSON {category: count}
+    skipped_plan_r = Column(Numeric(8, 3), nullable=True)   # sum of plan_r over skipped picks
+    regime_open    = Column(Text, nullable=True)   # JSON, first scan round with a regime
+    regime_close   = Column(Text, nullable=True)   # JSON, last scan round with a regime
+    config         = Column(Text, nullable=True)   # JSON, session settings that day
+    backup_key     = Column(String(256), nullable=True)
+    updated_at     = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 def init_db() -> None:
     """Create tables if they don't exist. Called at startup."""
     try:

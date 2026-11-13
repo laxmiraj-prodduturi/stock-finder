@@ -482,3 +482,24 @@ def test_hard_floor_refuses_any_entry_and_config_can_only_raise_it(env, monkeypa
     assert t._place_entry("ACME", "buy", Decimal("8"), Decimal("7.5"), quantity=10) is None
     assert t._place_entry("ACME", "buy", Decimal("12"), Decimal("11.5"), quantity=10)
     assert len(b.limit_orders) == 1
+
+
+def test_oversized_plan_is_capped_at_max_position_size(env, monkeypatch):
+    # $50 risk on a tight stop wanted 333 shares; cap at the 200 limit instead of skipping
+    monkeypatch.setenv("RISK_MAX_POSITION_SIZE", "200")
+    p = pick()
+    p["plan"]["quantity"] = 333
+    b = Broker()
+    t = trader(snap(p), broker=b)
+    t._picks_cycle()
+    assert b.limit_orders == [("ACME", "buy", 200, Decimal("10.4"))]
+    assert t._last_picks["decisions"][0]["decision"] == "entered"
+
+
+def test_risk_check_gets_held_symbols(env, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(at, "validate_order", lambda **kw: seen.update(kw) or {"allowed": True, "reasons": []})
+    t = trader(snap(pick()))
+    t._trailing_stops["BABA"] = {"entry_order_id": "e1"}
+    t._picks_cycle()
+    assert seen["held_symbols"] == {"BABA"} and "held_positions" not in seen

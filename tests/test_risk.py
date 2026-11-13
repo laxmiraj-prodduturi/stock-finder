@@ -69,3 +69,24 @@ def test_daily_trade_limit_counts_autopilot_entries(monkeypatch):
     _allow_all(monkeypatch, seen)
     _validate()
     assert "auto_entry_order" in seen[0]
+
+
+def test_position_and_its_exit_orders_count_as_one_trade(monkeypatch):
+    # Regression: 2 positions, each with broker stop + target legs, counted as 6
+    # and blocked new entries at a limit of 5.
+    _allow_all(monkeypatch)
+    exits = {"orders": {"order": [
+        {"id": 1, "symbol": "BABA", "status": "open"}, {"id": 2, "symbol": "BABA", "status": "open"},
+        {"id": 3, "symbol": "CRWV", "status": "open"}, {"id": 4, "symbol": "CRWV", "status": "open"},
+    ]}}
+    kw = dict(symbol="AAPL", side="buy", quantity=1, price=Decimal("50.00"),
+              quote={"bid": 49.99, "ask": 50.00, "volume": 5_000_000}, orders_response=exits,
+              portfolio_payload={"summary": {"todayPL": 0}, "stocks": []})
+    assert validate_order(**kw, config=RiskConfig(max_concurrent_trades=3),
+                          held_symbols={"BABA", "CRWV"})["allowed"] is True
+    blocked = validate_order(**kw, config=RiskConfig(max_concurrent_trades=2), held_symbols={"BABA", "CRWV"})
+    assert blocked["allowed"] is False and any("(2)" in r for r in blocked["reasons"])
+    # A pending entry for another symbol still counts
+    exits["orders"]["order"].append({"id": 5, "symbol": "MSFT", "status": "open"})
+    assert validate_order(**kw, config=RiskConfig(max_concurrent_trades=3),
+                          held_symbols={"BABA", "CRWV"})["allowed"] is False

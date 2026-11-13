@@ -56,7 +56,11 @@ if [[ "$push_env" == true ]]; then
   say "Copying .env (MYSQL_URL dropped; the server uses its own SQLite)"
   # Single-quoted values: Docker Compose would otherwise expand every "$" in
   # them (bcrypt hashes are full of "$") and silently break the login.
-  .venv/bin/python - <<'PY' | "${SSH[@]}" "umask 077 && cat > ~/$COMPOSE_DIR/.env"
+  # The S3 backup key lives only on the server (scripts/install-backup-key.sh):
+  # keep those lines from the old server .env.
+  .venv/bin/python - <<'PY' | "${SSH[@]}" "umask 077 && cd ~/$COMPOSE_DIR \
+      && { grep -E '^(BACKUP_S3_BUCKET|BACKUP_S3_PREFIX|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_REGION)=' .env 2>/dev/null || true; } > .env.keep \
+      && cat > .env.new && cat .env.keep >> .env.new && mv .env.new .env && rm -f .env.keep"
 import sys
 from dotenv import dotenv_values
 for key, value in dotenv_values(".env").items():
