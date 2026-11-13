@@ -3276,3 +3276,18 @@ select { cursor: pointer; }
   .login-card { padding: 24px 16px; }
   .login-title { font-size: 19px; }
 }
+
+/* ── Top 50 tab badge ─────────────────────────────────── */
+.nav-badge {
+  display: inline-block;
+  min-width: 16px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--red);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}

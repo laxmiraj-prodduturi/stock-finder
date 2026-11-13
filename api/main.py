@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
 from api import analytics, autopilot_schedule, daily_picks, market_calendar, paper_report, picks_service, universe
+from api.top50 import labels as top50_labels, router as top50_router, service as top50_service, store as top50_store
 from api.alpaca import AlpacaData
 from api.autotrader import AutoTrader
 from api.paper_broker import PaperBroker
@@ -96,12 +97,21 @@ async def lifespan(app: FastAPI):
         daily_job = asyncio.create_task(_analytics_daily_loop())
         logger.info("Analytics: daily outcomes + S3 backup run 20 min after each close (bucket: %s)",
                     os.environ.get("BACKUP_S3_BUCKET") or "not set, backup skipped")
+    top50_store.init()
+    top50_labels.init()
+    top50_job = None
+    if top50_service.schedule_enabled():
+        top50_job = asyncio.create_task(top50_router.daily_loop())
+        logger.info("Top 50: refresh %s", top50_service.schedule_label())
+    top50_labels_job = (asyncio.create_task(top50_router.labels_loop())
+                        if top50_labels.schedule_enabled() else None)
     yield
-    for task in (scheduler, daily_job):
+    for task in (scheduler, daily_job, top50_job, top50_labels_job):
         if task:
             task.cancel()
 
 app = FastAPI(title="Stock Finder API", version="0.1.0", lifespan=lifespan)
+app.include_router(top50_router.router)
 
 app.add_middleware(
     CORSMiddleware,

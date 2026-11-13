@@ -1,6 +1,7 @@
 const TABS = [
   { id: 'autopilot', label: '⚡ AutoPilot' },
   { id: 'picks',     label: '🎯 Daily Pick' },
+  { id: 'top50',     label: '🏆 Top 50' },
   { id: 'portfolio', label: 'Portfolio' },
   { id: 'watchlist', label: 'Watchlist' },
   { id: 'screener',  label: 'Screener' },
@@ -8,7 +9,7 @@ const TABS = [
   { id: 'orders',    label: 'Orders' },
 ]
 
-export default function Nav({ activePage, onNavigate }) {
+export default function Nav({ activePage, onNavigate, badges = {} }) {
   return (
     <nav className="app-nav">
       {TABS.map(t => (
@@ -18,6 +19,9 @@ export default function Nav({ activePage, onNavigate }) {
           onClick={() => onNavigate(t.id)}
         >
           {t.label}
+          {badges[t.id] > 0 && (
+            <span className="nav-badge" title="New Top 50 changes">{badges[t.id]}</span>
+          )}
         </button>
       ))}
     </nav>

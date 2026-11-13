@@ -8,11 +8,13 @@ import WatchlistScreener from './components/WatchlistScreener'
 import Orders from './components/Orders'
 import AutoPilot from './components/AutoPilot'
 import DailyPicks from './components/DailyPicks'
+import Top50 from './components/Top50'
 import Nav from './components/Nav'
 import Login from './components/Login'
 import { useWatchlist } from './hooks/useWatchlist'
 import { usePortfolio } from './hooks/usePortfolio'
 import { useAuth } from './hooks/useAuth'
+import { useTop50Alerts } from './hooks/useTop50Alerts'
 
 const DEFAULT_SETTINGS = {
   mode: 'intraday',
@@ -57,6 +59,7 @@ export default function App() {
   const streamRef = useRef(null)
   const watchlist = useWatchlist(user)
   const portfolio = usePortfolio(user)
+  const top50Alerts = useTop50Alerts(user)
 
   // Persist agent mode across sessions
   useEffect(() => {
@@ -190,7 +193,7 @@ export default function App() {
         </div>
         <div className="header-right">
           <AgentToggle active={agentMode} onChange={setAgentMode} />
-          <Nav activePage={activePage} onNavigate={setActivePage} />
+          <Nav activePage={activePage} onNavigate={setActivePage} badges={{ top50: top50Alerts }} />
           <button className="logout-btn" onClick={logout} title={user}>Sign out</button>
         </div>
       </header>
@@ -208,6 +211,9 @@ export default function App() {
           )}
           {activePage === 'picks' && (
             <DailyPicks />
+          )}
+          {activePage === 'top50' && (
+            <Top50 />
           )}
           {activePage === 'portfolio' && (
             <Portfolio watchlist={watchlist} onScanAll={handleScanAll} portfolio={portfolio} />
