@@ -101,9 +101,27 @@ def _stats(rs: List[float], pnls: List[float]) -> dict:
     }
 
 
+def _match_entry(cands: List[dict], exit_ev: dict) -> Optional[dict]:
+    """The entry an exit closed: same symbol, the latest one logged before the exit."""
+    sym = str(exit_ev.get("symbol") or "").upper()
+    exit_at = _et(exit_ev.get("created_at"))
+    best = None
+    for c in cands:
+        if str(c.get("symbol") or "").upper() != sym:
+            continue
+        at = _et(c.get("created_at"))
+        if exit_at and at and at > exit_at:
+            continue
+        if best is None or (at and _et(best.get("created_at")) and at > _et(best.get("created_at"))):
+            best = c
+    return best
+
+
 def compute(candidates: List[dict], exits: List[dict], now: datetime) -> dict:
     """Pure function over journal rows (see module docstring)."""
-    entered: Dict[str, dict] = {}
+    # Paper order IDs repeated across sessions before 2026-11-17 (PAPER-000001 every day), so
+    # an ID alone can point at another day's plan: keep every entry and match on symbol + time.
+    entered: Dict[str, List[dict]] = defaultdict(list)
     skips: Counter = Counter()
     days, non_alpaca_days = set(), set()
     for ev in candidates:
@@ -116,7 +134,7 @@ def compute(candidates: List[dict], exits: List[dict], now: datetime) -> dict:
             if payload.get("universe") not in (None, "alpaca"):
                 non_alpaca_days.add(day.date())
         if ev.get("status") == "entered" and ev.get("order_id"):
-            entered[str(ev["order_id"])] = ev
+            entered[str(ev["order_id"])].append(ev)
         elif ev.get("status") in ("skipped", "failed"):
             for reason in (ev.get("reasons") or ["unknown"])[:1]:
                 skips[skip_category(reason)] += 1
@@ -124,7 +142,7 @@ def compute(candidates: List[dict], exits: List[dict], now: datetime) -> dict:
     trades = []
     for ev in exits:
         payload = ev.get("payload") or {}
-        cand = entered.get(str(payload.get("entry_order_id") or ""))
+        cand = _match_entry(entered.get(str(payload.get("entry_order_id") or ""), []), ev)
         if cand is None:
             continue  # not a Daily Picks paper trade (e.g. the scalp strategy)
         pnl = _float(payload.get("realized_pnl"))

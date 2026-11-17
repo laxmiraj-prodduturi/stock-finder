@@ -63,3 +63,16 @@ def test_non_alpaca_days_are_listed():
     d = datetime(2026, 11, 11, 15, 0, tzinfo=timezone.utc)
     r = pr.compute([cand(None, d, "skipped", reasons=["spread 0.05 too wide"], universe="watchlist")], [], NOW)
     assert r["non_alpaca_days"] == ["2026-11-11"] and r["skips"] == {"spread too wide": 1}
+
+
+def test_repeated_order_ids_match_their_own_day_and_symbol():
+    # Before 2026-11-17 paper IDs restarted at PAPER-000001 each session: the same ID was
+    # used on different days (and by entries that failed to record). Each exit must use the
+    # plan of its own entry, not the last one logged under that ID.
+    d1 = datetime(2026, 11, 12, 15, 0, tzinfo=timezone.utc)
+    d2 = datetime(2026, 11, 17, 15, 0, tzinfo=timezone.utc)
+    crwv = {**cand("PAPER-000004", d1, stop_loss=1.44), "symbol": "CRWV"}
+    snap = {**cand("PAPER-000004", d2, stop_loss=0.09), "symbol": "SNAP"}  # later, other stock, same ID
+    ex = {**exit_("PAPER-000004", d1, -48.96, qty=34, reason="stop"), "symbol": "CRWV"}
+    r = pr.compute([crwv, snap], [ex], NOW)
+    assert r["overall"]["trades"] == 1 and r["recent_trades"][0]["r"] == -1.0
