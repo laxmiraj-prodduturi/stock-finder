@@ -17,6 +17,7 @@ export default defineConfig({
       '/paper':    'http://localhost:8000',
       '/picks':    'http://localhost:8000',
       '/top50':    'http://localhost:8000',
+      '/trade-research': 'http://localhost:8000',
       '/auth':     'http://localhost:8000',
     },
   },

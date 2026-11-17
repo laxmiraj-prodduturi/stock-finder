@@ -28,6 +28,7 @@ from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
 from api import analytics, autopilot_schedule, daily_picks, market_calendar, paper_report, picks_service, universe
 from api.top50 import labels as top50_labels, router as top50_router, service as top50_service, store as top50_store
+from api.trade_research import paper as trade_paper, router as trade_research_router, store as trade_research_store
 from api.alpaca import AlpacaData
 from api.autotrader import AutoTrader
 from api.paper_broker import PaperBroker
@@ -99,19 +100,23 @@ async def lifespan(app: FastAPI):
                     os.environ.get("BACKUP_S3_BUCKET") or "not set, backup skipped")
     top50_store.init()
     top50_labels.init()
+    trade_research_store.init()
+    trade_paper.init()
     top50_job = None
     if top50_service.schedule_enabled():
         top50_job = asyncio.create_task(top50_router.daily_loop())
         logger.info("Top 50: refresh %s", top50_service.schedule_label())
     top50_labels_job = (asyncio.create_task(top50_router.labels_loop())
                         if top50_labels.schedule_enabled() else None)
+    trade_paper_job = asyncio.create_task(trade_research_router.paper_fill_loop())
     yield
-    for task in (scheduler, daily_job, top50_job, top50_labels_job):
+    for task in (scheduler, daily_job, top50_job, top50_labels_job, trade_paper_job):
         if task:
             task.cancel()
 
 app = FastAPI(title="Stock Finder API", version="0.1.0", lifespan=lifespan)
 app.include_router(top50_router.router)
+app.include_router(trade_research_router.router)
 
 app.add_middleware(
     CORSMiddleware,

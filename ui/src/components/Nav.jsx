@@ -2,6 +2,7 @@ const TABS = [
   { id: 'autopilot', label: '⚡ AutoPilot' },
   { id: 'picks',     label: '🎯 Daily Pick' },
   { id: 'top50',     label: '🏆 Top 50' },
+  { id: 'research',  label: '🔎 Trade Research' },
   { id: 'portfolio', label: 'Portfolio' },
   { id: 'watchlist', label: 'Watchlist' },
   { id: 'screener',  label: 'Screener' },

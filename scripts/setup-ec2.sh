@@ -141,7 +141,7 @@ server {
     index index.html;
 
     # API proxy — match all backend route prefixes
-    location ~ ^/(scan|screener|health|db|orders|portfolio|risk|auto|paper|picks|top50|auth) {
+    location ~ ^/(scan|screener|health|db|orders|portfolio|risk|auto|paper|picks|top50|trade-research|auth) {
         proxy_pass         http://127.0.0.1:8000;
         proxy_http_version 1.1;
         proxy_set_header   Host $host;
