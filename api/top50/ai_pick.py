@@ -259,7 +259,7 @@ def call(message: str) -> Tuple[dict, dict]:
     mdl = model()
     kwargs = dict(
         model=mdl,
-        max_tokens=64000,
+        max_tokens=128000,  # 50 picks + thinking; Haiku used all of 64K on 2026-11-17 (streamed, so no timeout)
         output_config={"effort": os.environ.get("TOP50_AI_EFFORT", "").strip() or "high",
                        "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
         system=SYSTEM_PROMPT,
@@ -274,7 +274,9 @@ def call(message: str) -> Tuple[dict, dict]:
     with stream as s:
         response = s.get_final_message()
     if response.stop_reason in ("refusal", "max_tokens"):
-        raise RuntimeError(f"model stopped: {response.stop_reason}")
+        u = getattr(response, "usage", None)
+        raise RuntimeError(f"model stopped: {response.stop_reason} ({getattr(u, 'input_tokens', '?')} in / "
+                           f"{getattr(u, 'output_tokens', '?')} out tokens, {getattr(response, 'model', mdl)})")
     text = next((b.text for b in response.content if b.type == "text"), None)
     if not text:
         raise RuntimeError("no text in response")
