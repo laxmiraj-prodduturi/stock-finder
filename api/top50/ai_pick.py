@@ -23,7 +23,7 @@ TOP50_AI_MAX_CANDIDATES (default 120) by the numbers-based score, plus every
 current member, are sent.
 
 Settings (env): ANTHROPIC_API_KEY, TOP50_AI_ENABLED (default true when a key
-is set), TOP50_AI_MODEL (default claude-opus-5-5), TOP50_AI_EFFORT (default
+is set), TOP50_AI_MODEL (default claude-sonnet-5-5), TOP50_AI_EFFORT (default
 high), TOP50_AI_MAX_RUNS_PER_DAY, TOP50_AI_MAX_CANDIDATES.
 """
 from __future__ import annotations
@@ -37,7 +37,7 @@ from api.top50 import scoring, selection, themes
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "claude-sonnet-5-5"
 # $ per 1M tokens (input, output), for the cost estimate shown in the UI only
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
 MOAT_TYPES = ["network_effects", "switching_costs", "scale", "intellectual_property", "brand",
