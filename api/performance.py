@@ -201,8 +201,9 @@ def _ai_cost() -> dict:
         tr = [json.loads(u) for u in s.scalars(select(TradeProposal.usage)).all() if u]
         t50 = [json.loads(u) for u in s.scalars(select(Top50Run.summary)).all() if u]
     tr_cost = sum(float(u.get("est_cost_usd") or 0) for u in tr)
+    tr_claude = [u for u in tr if u.get("engine", "claude") != "rules"]
     t50_cost = sum(float(((u.get("ai") or {}).get("usage") or {}).get("est_cost_usd") or 0) for u in t50)
-    return {"trade_research_usd": round(tr_cost, 2), "trade_research_runs": len(tr),
+    return {"trade_research_usd": round(tr_cost, 2), "trade_research_runs": len(tr_claude),
             "top50_usd": round(t50_cost, 2), "total_usd": round(tr_cost + t50_cost, 2)}
 
 

@@ -529,7 +529,7 @@ def test_latest_list_carries_52w_labels(fake_market, monkeypatch):
     assert latest["labels"]["label_date"] == "2026-11-12" and latest["labels"]["rules"]["buy"] == 0.25
 
 
-def test_top50_pick_defaults_to_sonnet(monkeypatch):
+def test_top50_pick_defaults_to_haiku(monkeypatch):
     from api.top50 import ai_pick
     monkeypatch.delenv("TOP50_AI_MODEL", raising=False)
-    assert ai_pick.model() == "claude-sonnet-5-5"
+    assert ai_pick.model() == "claude-haiku-5-5"

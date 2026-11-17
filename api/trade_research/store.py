@@ -100,9 +100,25 @@ def recent(limit: int = 20) -> List[dict]:
         return [row(r) for r in rows]
 
 
+def _params(inputs: Optional[str]) -> dict:
+    try:
+        return (json.loads(inputs) or {}).get("params") or {}
+    except (TypeError, ValueError):
+        return {}
+
+
 def runs_on(run_date: str) -> int:
-    """Runs started on this date, failed ones included: a run that fails mid-research
+    """Claude runs started on this date, failed ones included: a run that fails mid-research
     has usually already paid for Claude turns and web searches, so it counts toward the
-    daily limit (otherwise a failing run could be retried without end)."""
+    daily limit (otherwise a failing run could be retried without end). Free rules-engine
+    runs don't count."""
     with Session(database.engine) as s:
-        return len(s.scalars(select(TradeProposal.id).where(TradeProposal.run_date == run_date)).all())
+        rows = s.scalars(select(TradeProposal.inputs).where(TradeProposal.run_date == run_date)).all()
+    return sum(1 for i in rows if _params(i).get("engine", "claude") != "rules")
+
+
+def ran_today(run_date: str, source: str) -> bool:
+    """Whether a run from this source (auto | manual) started on this date, failed ones included."""
+    with Session(database.engine) as s:
+        rows = s.scalars(select(TradeProposal.inputs).where(TradeProposal.run_date == run_date)).all()
+    return any(_params(i).get("source") == source for i in rows)

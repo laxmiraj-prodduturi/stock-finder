@@ -8,6 +8,7 @@ HTTP endpoints for the Trade Research tab (under /trade-research, behind the app
   GET  /trade-research/proposals/{id}            one proposal
   POST /trade-research/proposals/{id}/order      preview or place that proposal's exact order
   GET  /trade-research/paper/orders               paper orders (open, filled, expired, cancelled)
+  (background) auto_paper_loop                    once a trading day: the default engine's paper orders
   POST /trade-research/paper/orders/{id}/cancel   cancel an open paper order
 """
 from __future__ import annotations
@@ -15,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Optional
 
 import requests
 from fastapi import APIRouter, HTTPException
@@ -36,6 +37,7 @@ class RunRequest(BaseModel):
     horizon: str = Field(default="3–5 years", max_length=40)
     risk: Literal["moderate", "aggressive"] = "moderate"
     restrictions: str = Field(default="", max_length=500)
+    engine: Optional[Literal["rules", "claude"]] = None   # default: TRADE_RESEARCH_ENGINE (rules)
 
 
 class OrderRequest(BaseModel):
@@ -58,6 +60,9 @@ def inputs():
             "budget": round(acct["settled_cash"] * service.BUDGET_SHARE, 2) if acct else None,
             "runs_today": store.runs_on(today), "max_runs_per_day": service.max_runs_per_day(),
             "research_status": research.disabled_reason(), "model": research.model(),
+            "engine": service.engine(), "auto": {"enabled": service.auto_enabled(),
+                                                 "window_et": "10:00–15:30, trading days, once a day",
+                                                 "ran_today": store.ran_today(today, source="auto")},
             "broker_mode": service.broker_mode(), "progress": service.progress(), "disclaimer": DISCLAIMER}
 
 
@@ -88,6 +93,20 @@ async def paper_fill_loop() -> None:
             raise
         except Exception:
             logger.exception("Paper fill check failed")
+        await asyncio.sleep(300)
+
+
+async def auto_paper_loop() -> None:
+    """Every 5 minutes: once a trading day (10:00–15:30 ET), run the default engine and place its
+    paper orders. Paper mode only (service.auto_enabled); never touches a live account."""
+    while True:
+        try:
+            if await asyncio.to_thread(service.auto_due):
+                await asyncio.to_thread(service.auto_run)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Trade Research auto run failed")
         await asyncio.sleep(300)
 
 

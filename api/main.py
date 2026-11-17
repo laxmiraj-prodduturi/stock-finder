@@ -111,8 +111,9 @@ async def lifespan(app: FastAPI):
     top50_labels_job = (asyncio.create_task(top50_router.labels_loop())
                         if top50_labels.schedule_enabled() else None)
     trade_paper_job = asyncio.create_task(trade_research_router.paper_fill_loop())
+    trade_auto_job = asyncio.create_task(trade_research_router.auto_paper_loop())
     yield
-    for task in (scheduler, daily_job, top50_job, top50_labels_job, trade_paper_job):
+    for task in (scheduler, daily_job, top50_job, top50_labels_job, trade_paper_job, trade_auto_job):
         if task:
             task.cancel()
 

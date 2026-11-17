@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
+import math
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -175,7 +177,9 @@ def test_normalize_repairs_a_loose_proposal():
 def world(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("TRADE_RESEARCH_MODE", "live")  # these tests exercise the broker path
-    monkeypatch.setattr(service, "candidates", lambda: (CANDS, {"assigned_by": "app", "label_date": "2026-11-12"}))
+    monkeypatch.setenv("TRADE_RESEARCH_ENGINE", "claude")  # these tests exercise the Claude path
+    monkeypatch.setattr(service, "candidates",
+                        lambda limit=None: (CANDS, {"assigned_by": "app", "label_date": "2026-11-12"}))
     monkeypatch.setattr(service, "account", lambda: ACCT)
     monkeypatch.setattr(service, "label_rows", lambda: ("2026-11-12", [{"symbol": "EXLS", "label": "sell",
                                                                          "reason": "new high", "price": 43.1}]))
@@ -388,3 +392,76 @@ def test_only_top_candidates_are_researched(monkeypatch):
     cands, meaning = service.candidates()
     assert [c["symbol"] for c in cands] == ["S7", "S6", "S5", "S4", "S3"]  # strong buy first, then score
     assert meaning["candidates_left_out"] == ["S2", "S1", "S0"]
+
+
+
+# ── rules engine ($0, no AI) and the daily automatic paper run ──────────────
+
+@pytest.fixture
+def rules_world(world, market, monkeypatch):
+    """Paper account, rules engine, NVDA held already, ISRG next in line."""
+    monkeypatch.delenv("TRADE_RESEARCH_ENGINE", raising=False)
+    monkeypatch.delenv("TRADE_RESEARCH_MODE", raising=False)
+    monkeypatch.setattr(service, "account", paper.account)
+    monkeypatch.setattr(service, "label_rows", lambda: ("2026-11-12", []))
+    market.update(ISRG=500.0)
+    monkeypatch.setattr(service, "_quotes", lambda syms: {s: {"price": market[s]} for s in syms if s in market})
+
+    def no_claude(*a, **k):
+        raise AssertionError("the rules engine must never call Claude")
+    monkeypatch.setattr(research, "run", no_claude)
+    return market
+
+
+def test_rules_is_the_default_engine(monkeypatch):
+    monkeypatch.delenv("TRADE_RESEARCH_ENGINE", raising=False)
+    assert service.engine() == "rules" and service.engine("claude") == "claude" and service.engine("bogus") == "rules"
+
+
+def test_rules_buys_the_first_candidate_not_held(rules_world):
+    paper.place("NVDA", "buy", 1, 170.0, "gtc", None, now=MON_11AM)  # NVDA now held
+    out = service.run({})
+    p = store.get(out["id"])
+    assert p["status"] == "ready" and p["decision"] == "BUY" and p["ticker"] == "ISRG"
+    buy = p["sizing"]["buy"]
+    assert buy["limit_price"] == 500.0 and buy["shares"] == math.floor(p["sizing"]["budget"] / 500.0)
+    assert "NVDA" in p["proposal"]["decision"]["summary"]                  # says why NVDA was skipped
+    assert p["usage"]["engine"] == "rules" and p["usage"]["est_cost_usd"] == 0
+
+
+def test_rules_waits_when_everything_is_held(rules_world):
+    paper.place("NVDA", "buy", 1, 170.0, "gtc", None, now=MON_11AM)
+    paper.place("ISRG", "buy", 1, 510.0, "gtc", None, now=MON_11AM)
+    p = store.get(service.run({})["id"])
+    assert p["decision"] == "WAIT" and "already held" in p["proposal"]["decision"]["summary"]
+
+
+def test_rules_runs_skip_claude_key_and_limit(rules_world, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("TRADE_RESEARCH_MAX_RUNS_PER_DAY", "0")
+    for _ in range(3):
+        service.run({})
+    today = datetime.now(service.ET).date().isoformat()
+    assert store.runs_on(today) == 0                                       # rules runs never use the Claude limit
+    assert service.start({"engine": "claude"})["started"] is False          # Claude still needs its key
+    assert "detail" in service.start({"engine": "claude"})
+
+
+def test_auto_run_places_the_paper_order_once_a_day(rules_world, world, monkeypatch):
+    monkeypatch.setattr(paper, "_market_open", lambda now=None: True)
+    assert service.auto_due(MON_11AM)
+    out = service.auto_run(MON_11AM)
+    assert out["decision"] == "BUY" and out["placed"] and out["placed"][0].startswith("buy ")
+    assert [o["symbol"] for o in paper.orders()] == ["NVDA"] and world["orders"] == []  # Tradier never called
+    assert not service.auto_due(MON_11AM)                                  # once a day
+
+
+def test_auto_run_never_in_live_mode_or_outside_hours(rules_world, monkeypatch):
+    monkeypatch.setattr(paper, "_market_open", lambda now=None: True)
+    assert not service.auto_due(datetime(2026, 11, 16, 14, 45, tzinfo=timezone.utc))   # 9:45 ET, too early
+    monkeypatch.setenv("TRADE_RESEARCH_AUTO", "false")
+    assert not service.auto_due(MON_11AM)
+    monkeypatch.delenv("TRADE_RESEARCH_AUTO")
+    monkeypatch.setenv("TRADE_RESEARCH_MODE", "live")
+    assert not service.auto_due(MON_11AM)
+    assert service.auto_run(MON_11AM)["status"] == "skipped"

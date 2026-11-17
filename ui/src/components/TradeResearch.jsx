@@ -301,7 +301,7 @@ export default function TradeResearch() {
   const [error, setError] = useState(null)
   const [history, setHistory] = useState([])
   const [selected, setSelected] = useState(null)
-  const [form, setForm] = useState({ horizon: '3–5 years', risk: 'moderate', restrictions: '' })
+  const [form, setForm] = useState({ horizon: '3–5 years', risk: 'moderate', restrictions: '', engine: null })
   const [running, setRunning] = useState(false)
   const [stage, setStage] = useState(null)
   const [msg, setMsg] = useState(null)
@@ -333,7 +333,8 @@ export default function TradeResearch() {
 
   async function start() {
     setMsg(null)
-    const res = await fetch('/trade-research/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) })
+    const res = await fetch('/trade-research/run', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...form, engine: form.engine || inp.engine }) })
     const d = await res.json()
     if (d.started) {
       setRunning(true); setStage({ stage: 'starting' })
@@ -352,6 +353,8 @@ export default function TradeResearch() {
 
   const acct = inp.account
   const current = history.find(h => h.id === selected)
+  const eng = form.engine || inp.engine
+  const isClaude = eng === 'claude'
 
   return (
     <div>
@@ -398,6 +401,10 @@ export default function TradeResearch() {
           ))}
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <select value={eng} onChange={e => setForm({ ...form, engine: e.target.value })} style={input} title="Rules: free, no AI. Claude: paid research with web search.">
+            <option value="rules">Rules (free, no AI)</option>
+            <option value="claude">Claude research (paid)</option>
+          </select>
           <select value={form.horizon} onChange={e => setForm({ ...form, horizon: e.target.value })} style={input}>
             {['1–3 years', '3–5 years', '5–10 years'].map(h => <option key={h}>{h}</option>)}
           </select>
@@ -407,14 +414,19 @@ export default function TradeResearch() {
           </select>
           <input value={form.restrictions} onChange={e => setForm({ ...form, restrictions: e.target.value })}
             placeholder="Restrictions (optional), e.g. no defense stocks" style={{ ...input, flex: 1, minWidth: 220 }} />
-          <button className="ap-btn" onClick={start} disabled={running || !!inp.research_status || !!inp.account_error}
+          <button className="ap-btn" onClick={start} disabled={running || (isClaude && !!inp.research_status) || !!inp.account_error}
             style={{ fontSize: 13, padding: '7px 14px' }}>
             {running ? `Researching… ${stage?.stage || ''}${stage?.turn ? ` (turn ${stage.turn})` : ''}` : '🔎 Research now'}
           </button>
         </div>
         <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 6 }}>
-          {inp.research_status ? `Research off: ${inp.research_status}` :
-            `Uses ${inp.model} with capped web search, about $0.20–0.50 and 2–5 minutes per run · ${inp.runs_today}/${inp.max_runs_per_day} runs today`}
+          {!isClaude ? 'Rules: buys the highest-ranked Strong Buy / Buy not already held, at 10% of settled cash; sells holdings labelled Sell. $0, no AI.'
+            : inp.research_status ? `Research off: ${inp.research_status}` :
+            `Uses ${inp.model} with capped web search, about $0.20–0.50 and 2–5 minutes per run · ${inp.runs_today}/${inp.max_runs_per_day} Claude runs today`}
+          {inp.auto?.enabled && <div style={{ marginTop: 3 }}>
+            Automatic paper run: {inp.auto.window_et}, {inp.engine === 'claude' ? 'Claude research' : 'rules'}, orders placed for you
+            {inp.auto.ran_today ? ' · done today' : ' · not yet today'}.
+          </div>}
         </div>
         {msg && <div style={{ fontSize: 13, color: 'var(--yellow)', marginTop: 6 }}>{msg}</div>}
       </div>

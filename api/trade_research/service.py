@@ -29,7 +29,7 @@ from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from api.trade_research import paper, research, store
+from api.trade_research import paper, research, rules, store
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,23 @@ def max_candidates() -> int:
         return max(1, int(os.environ.get("TRADE_RESEARCH_MAX_CANDIDATES", "") or 5))
     except ValueError:
         return 5
+
+
+ENGINES = ("rules", "claude")
+AUTO_START, AUTO_END = (10, 0), (15, 30)   # ET window for the daily automatic paper run
+
+
+def engine(requested: Optional[str] = None) -> str:
+    """rules ($0, no AI; the default) | claude (research with web search, paid).
+    TRADE_RESEARCH_ENGINE sets the default; a run may ask for the other one."""
+    e = (requested or os.environ.get("TRADE_RESEARCH_ENGINE", "") or "rules").strip().lower()
+    return e if e in ENGINES else "rules"
+
+
+def auto_enabled() -> bool:
+    """The daily automatic run: paper mode only, on unless TRADE_RESEARCH_AUTO=false."""
+    return paper.mode() == "paper" and os.environ.get("TRADE_RESEARCH_AUTO", "true").strip().lower() not in {
+        "0", "false", "no"}
 
 
 def max_runs_per_day() -> int:
@@ -137,8 +154,9 @@ def label_rows() -> Tuple[Optional[str], List[dict]]:
     return lab["label_date"], lab["rows"]
 
 
-def candidates() -> Tuple[List[dict], dict]:
-    """Strong Buy / Buy stocks from the Top 50, with the list's facts, and the rating meaning."""
+def candidates(limit: Optional[int] = None) -> Tuple[List[dict], dict]:
+    """Strong Buy / Buy stocks from the Top 50, with the list's facts, and the rating meaning.
+    Only the strongest `limit` (default TRADE_RESEARCH_MAX_CANDIDATES) are returned."""
     from api.top50 import store as top50
     label_date, rows = label_rows()
     run = top50.last_run("ok")
@@ -168,10 +186,11 @@ def candidates() -> Tuple[List[dict], dict]:
     }
     # Strong Buys first, then the highest Top 50 score; only the top N go to research
     out.sort(key=lambda c: (c["rating"] != "Strong Buy", -(c["top50_score"] or 0)))
-    meaning["candidates_considered"] = (f"{min(len(out), max_candidates())} of {len(out)} Strong Buy / Buy stocks: "
+    n = max_candidates() if limit is None else limit
+    meaning["candidates_considered"] = (f"{min(len(out), n)} of {len(out)} Strong Buy / Buy stocks: "
                                         "Strong Buys first, then by Top 50 score")
-    meaning["candidates_left_out"] = [c["symbol"] for c in out[max_candidates():]]
-    return out[:max_candidates()], meaning
+    meaning["candidates_left_out"] = [c["symbol"] for c in out[n:]]
+    return out[:n], meaning
 
 
 # ── message, sizing ──────────────────────────────────────────────────────────
@@ -271,15 +290,17 @@ def size(proposal: dict, acct: dict, quotes: Dict[str, dict], cands: List[dict],
 # ── the run ──────────────────────────────────────────────────────────────────
 
 def start(params: dict) -> dict:
-    reason = research.disabled_reason()
-    if reason:
-        return {"started": False, "detail": reason}
     if _progress.get("running"):
         return {"started": False, "detail": "research is already running"}
-    today = datetime.now(ET).date().isoformat()
-    used = store.runs_on(today)
-    if used >= max_runs_per_day():
-        return {"started": False, "detail": f"daily limit reached ({used} runs today, TRADE_RESEARCH_MAX_RUNS_PER_DAY)"}
+    if engine(params.get("engine")) == "claude":  # the free rules engine has no key or limit to check
+        reason = research.disabled_reason()
+        if reason:
+            return {"started": False, "detail": reason}
+        today = datetime.now(ET).date().isoformat()
+        used = store.runs_on(today)
+        if used >= max_runs_per_day():
+            return {"started": False,
+                    "detail": f"daily limit reached ({used} Claude runs today, TRADE_RESEARCH_MAX_RUNS_PER_DAY)"}
     threading.Thread(target=run, args=(params,), daemon=True, name="trade-research").start()
     return {"started": True}
 
@@ -291,9 +312,12 @@ def run(params: dict, now: Optional[datetime] = None) -> dict:
     pid = None
     _progress.update(running=True, stage="gathering inputs", turn=0)
     try:
+        eng = engine(params.get("engine"))
         params = {"horizon": params.get("horizon") or "3–5 years", "risk": params.get("risk") or "moderate",
-                  "restrictions": (params.get("restrictions") or "")[:500]}
-        cands, meaning = candidates()
+                  "restrictions": (params.get("restrictions") or "")[:500], "engine": eng,
+                  "source": params.get("source") or "manual"}
+        # rules look past the research cap: if the top few are held, the next one is the pick
+        cands, meaning = candidates(limit=1000 if eng == "rules" else None)
         acct = account()
         _, rows = label_rows()
         owned = {h["symbol"] for h in acct["holdings"]}
@@ -309,11 +333,18 @@ def run(params: dict, now: Optional[datetime] = None) -> dict:
                                      "No Top 50 stock is labelled Strong Buy or Buy, and no holding needs review.",
                                      "what_would_change_it": "A Top 50 stock falling 25% or more below its 52-week high."}}
             store.finish(pid, status="ready", proposal=proposal, sizing={"notes": [], "buy": None, "sells": []},
-                         usage={"est_cost_usd": 0})
+                         usage={"est_cost_usd": 0, "engine": eng,
+                                "model": rules.LABEL if eng == "rules" else research.model()})
             return {"status": "ready", "id": pid}
-        _progress.update(stage="Claude researching (web search)")
-        proposal, usage = research.run(user_message(params, cands, meaning, acct, quotes, reviews, now),
-                                       on_turn=lambda t: _progress.update(turn=t))
+        if eng == "rules":
+            _progress.update(stage="applying rules")
+            proposal = research.normalize(rules.propose(cands, meaning, acct, quotes, reviews, now))
+            usage = {"engine": "rules", "model": rules.LABEL, "web_searches": 0, "est_cost_usd": 0}
+        else:
+            _progress.update(stage="Claude researching (web search)")
+            proposal, usage = research.run(user_message(params, cands, meaning, acct, quotes, reviews, now),
+                                           on_turn=lambda t: _progress.update(turn=t))
+            usage["engine"] = "claude"
         sizing = size(proposal, acct, quotes, cands, reviews)
         store.finish(pid, status="ready", proposal=proposal, sizing=sizing, usage=usage)
         return {"status": "ready", "id": pid}
@@ -325,6 +356,48 @@ def run(params: dict, now: Optional[datetime] = None) -> dict:
     finally:
         _progress.update(running=False, stage="idle")
         _lock.release()
+
+
+# ── daily automatic paper run ────────────────────────────────────────────────
+
+def auto_due(now: Optional[datetime] = None) -> bool:
+    """Paper mode, market open, inside 10:00–15:30 ET, and no automatic run yet today."""
+    now = now or datetime.now(timezone.utc)
+    et = now.astimezone(ET)
+    if not auto_enabled() or not paper._market_open(now):
+        return False
+    if not (AUTO_START <= (et.hour, et.minute) < AUTO_END):
+        return False
+    return not store.ran_today(et.date().isoformat(), source="auto")
+
+
+def auto_run(now: Optional[datetime] = None) -> dict:
+    """Run the default engine and place its paper orders (the buy and any flagged sells).
+    Never in live mode: auto_enabled() requires paper mode, and this re-checks it."""
+    from api.database import journal_add
+
+    if paper.mode() != "paper":
+        return {"status": "skipped", "detail": "not paper mode"}
+    out = run({"source": "auto"}, now=now)
+    if out.get("status") != "ready":
+        journal_add(event_type="research_auto", status="failed", reasons=[str(out.get("error") or out)[:300]])
+        return out
+    p = store.get(out["id"])
+    sizing = p.get("sizing") or {}
+    placed, refused = [], []
+    orders = ([("buy", sizing["buy"])] if sizing.get("buy") and sizing["buy"]["shares"] > 0 else []) + \
+             [("sell", s) for s in sizing.get("sells", []) if s["action"] in ("TRIM", "SELL") and s["shares"] > 0]
+    for side, o in orders:
+        try:
+            order(out["id"], o["symbol"], side, preview=False, duration="day")
+            placed.append(f"{side} {o['shares']} {o['symbol']} @ {o['limit_price']}")
+        except OrderRefused as exc:
+            refused.append(f"{side} {o['symbol']}: {exc}")
+    journal_add(event_type="research_auto", status="placed" if placed else "no_order",
+                payload={"proposal_id": out["id"], "decision": p.get("decision"), "placed": placed,
+                         "refused": refused})
+    logger.info("Trade Research auto run %s: %s placed=%s refused=%s", out["id"], p.get("decision"), placed, refused)
+    return {"status": "ready", "id": out["id"], "decision": p.get("decision"), "placed": placed, "refused": refused}
 
 
 # ── orders ───────────────────────────────────────────────────────────────────
