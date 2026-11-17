@@ -259,6 +259,18 @@ def test_daily_run_limit(world, monkeypatch):
     assert "daily limit" in service.start({})["detail"]
 
 
+def test_failed_runs_count_toward_daily_limit(world, monkeypatch):
+    # a run that fails mid-research has already paid for Claude; it must not be retried forever
+    monkeypatch.setenv("TRADE_RESEARCH_MAX_RUNS_PER_DAY", "2")
+
+    def boom(msg, on_turn=None):
+        raise RuntimeError("model stopped: max_tokens")
+    monkeypatch.setattr(research, "run", boom)
+    assert service.run({})["status"] == "failed"
+    assert service.run({})["status"] == "failed"
+    assert "daily limit" in service.start({})["detail"]
+
+
 def test_endpoints(world):
     pid = service.run({})["id"]
     app = FastAPI()

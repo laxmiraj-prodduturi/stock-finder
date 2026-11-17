@@ -376,6 +376,27 @@ def test_ai_daily_call_limit(fake_market, fake_claude, monkeypatch):
     assert len(fake_claude["messages"]) == 1
 
 
+def test_failed_ai_calls_count_toward_daily_limit(fake_market, fake_claude, monkeypatch):
+    # a failed call (fallback to the numbers list) may still be billed: it uses up the limit
+    monkeypatch.setenv("TOP50_AI_MAX_RUNS_PER_DAY", "2")
+    fake_claude["outputs"] += [RuntimeError("timeout"), RuntimeError("timeout")]
+    service.run(trigger="manual", now=NOW)
+    service.run(trigger="manual", now=NOW)
+    r = service.run(trigger="manual", now=NOW)
+    assert "daily limit" in r["summary"]["ai"]["off"]
+    assert len(fake_claude["messages"]) == 2
+
+
+def test_run_crash_after_ai_call_still_counts(fake_market, fake_claude, monkeypatch):
+    monkeypatch.setenv("TOP50_AI_MAX_RUNS_PER_DAY", "1")
+    fake_claude["outputs"].append(_ai_out([_pick("AAA")]))
+    def crash(*a, **k):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(store, "save_results", crash)
+    assert service.run(trigger="manual", now=NOW)["status"] == "failed"
+    assert store.ai_runs_on(NOW.astimezone(service.ET).date().isoformat()) == 1
+
+
 def test_ai_theme_cap_enforced_in_code():
     from api.top50 import ai_pick
     evals = {f"S{i}": {"theme_id": "software"} for i in range(15)}

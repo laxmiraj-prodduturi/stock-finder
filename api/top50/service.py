@@ -191,7 +191,7 @@ def _summary(evals, members, tiers, gaps, baseline) -> dict:
 # ── the run ──────────────────────────────────────────────────────────────────
 
 def _ai_pick(evals: Dict[str, dict], prev_members: List[str], prev_evals: Dict[str, dict],
-             run_date: str) -> dict:
+             run_date: str, run_id: Optional[int] = None) -> dict:
     """Claude's list, validated. {'off'|'error': why} when it can't run; the caller falls back."""
     reason = ai_pick.disabled_reason()
     if reason:
@@ -206,6 +206,8 @@ def _ai_pick(evals: Dict[str, dict], prev_members: List[str], prev_evals: Dict[s
     facts = [ai_pick.candidate_facts(s, evals[s], prev_ai.get(s)) for s in candidates]
     prev_list = [{"symbol": s, "tier": (prev_ai.get(s) or {}).get("tier")} for s in prev_members]
     _set(stage="Claude review", done=0, total=len(candidates))
+    if run_id is not None:
+        store.mark_ai_attempt(run_id)
     try:
         out, usage = ai_pick.call(ai_pick.user_message(run_date, facts, prev_list))
     except Exception as exc:
@@ -235,7 +237,8 @@ def run(trigger: str = "manual", now: Optional[datetime] = None, use_ai: bool = 
         evals = evaluate(data, now)
 
         picked = selection.select(evals, prev_members)  # numbers-based ranks, kept for reference
-        ai = _ai_pick(evals, prev_members, prev_evals, run_date) if use_ai else {"off": "off for this run"}
+        ai = (_ai_pick(evals, prev_members, prev_evals, run_date, run_id) if use_ai
+              else {"off": "off for this run"})
         mode = "ai" if ai.get("members") else "numbers"
         # No alerts on the first run, or when the method or data source changed since the
         # last list: differences would come from the switch, not from the companies.
@@ -257,6 +260,8 @@ def run(trigger: str = "manual", now: Optional[datetime] = None, use_ai: bool = 
         summary = _summary(evals, members, tiers, gaps, baseline=baseline)
         summary.update(mode=mode,
                        ai={k: v for k, v in ai.items() if k not in ("members", "tiers", "analysis", "exit_reasons")})
+        if "usage" in ai or "error" in ai:
+            summary["ai_attempted"] = True  # keeps the attempt counted after the summary is rewritten
         summary["entered"] = sum(1 for c in changes if c["change"] == "entered")
         summary["exited"] = sum(1 for c in changes if c["change"] == "exited")
         store.run_finish(run_id, status="ok", summary=summary)

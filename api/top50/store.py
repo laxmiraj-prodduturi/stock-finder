@@ -258,10 +258,24 @@ def last_run(status: Optional[str] = "ok") -> Optional[dict]:
 
 
 def ai_runs_on(run_date: str) -> int:
-    """How many runs on this date used the AI pick (for the daily call limit)."""
+    """How many runs on this date called Claude (for the daily call limit).
+
+    Counts every attempt, including calls that failed and fell back to the numbers-based
+    list: a failed call may still have been billed, and must not be retried without end.
+    """
     with _session() as s:
         rows = s.scalars(select(Top50Run.summary).where(Top50Run.run_date == run_date)).all()
-    return sum(1 for r in rows if r and '"mode":"ai"' in r)
+    return sum(1 for r in rows if r and ('"mode":"ai"' in r or '"ai_attempted":true' in r))
+
+
+def mark_ai_attempt(run_id: int) -> None:
+    """Record that this run is about to call Claude, before the call (see ai_runs_on)."""
+    with _session() as s:
+        r = s.get(Top50Run, run_id)
+        summary = _loads(r.summary) if r.summary else {}
+        summary["ai_attempted"] = True
+        r.summary = _dumps(summary)
+        s.commit()
 
 
 def run_by_id(run_id: int) -> Optional[dict]:

@@ -101,6 +101,8 @@ def recent(limit: int = 20) -> List[dict]:
 
 
 def runs_on(run_date: str) -> int:
+    """Runs started on this date, failed ones included: a run that fails mid-research
+    has usually already paid for Claude turns and web searches, so it counts toward the
+    daily limit (otherwise a failing run could be retried without end)."""
     with Session(database.engine) as s:
-        return len(s.scalars(select(TradeProposal.id).where(TradeProposal.run_date == run_date,
-                                                           TradeProposal.status != "failed")).all())
+        return len(s.scalars(select(TradeProposal.id).where(TradeProposal.run_date == run_date)).all())
