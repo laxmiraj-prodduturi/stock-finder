@@ -436,6 +436,8 @@ def run_daily(day: Optional[date] = None, fetch_bars: Optional[FetchBars] = None
             logger.exception("analytics: S3 backup failed for %s", day)
             result["backup_error"] = f"{type(exc).__name__}: {exc}"
     result["summary"] = build_daily_summary(day, backup_key=key)
+    from api import performance  # Trade Research account value at the close (never raises)
+    result["trade_research_day"] = performance.record_trade_research_day(day)
     logger.info("analytics: daily run %s", {k: v for k, v in result.items() if k != "summary"})
     return result
 

@@ -20,6 +20,9 @@ from typing import Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+# AutoPilot's paper money per session (Trade Research has its own account: trade_research/paper.py)
+DEFAULT_STARTING_CASH = 25_000
+
 _BUY_SIDES  = {"buy", "buy_to_cover"}
 _SELL_SIDES = {"sell", "sell_short"}
 

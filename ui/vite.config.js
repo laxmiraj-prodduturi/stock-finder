@@ -18,6 +18,7 @@ export default defineConfig({
       '/picks':    'http://localhost:8000',
       '/top50':    'http://localhost:8000',
       '/trade-research': 'http://localhost:8000',
+      '/performance': 'http://localhost:8000',
       '/auth':     'http://localhost:8000',
     },
   },

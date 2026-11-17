@@ -26,12 +26,13 @@ from pydantic import BaseModel, Field
 
 from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
-from api import analytics, autopilot_schedule, daily_picks, market_calendar, paper_report, picks_service, universe
+from api import (analytics, autopilot_schedule, daily_picks, market_calendar, paper_report, performance,
+                 picks_service, universe)
 from api.top50 import labels as top50_labels, router as top50_router, service as top50_service, store as top50_store
 from api.trade_research import paper as trade_paper, router as trade_research_router, store as trade_research_store
 from api.alpaca import AlpacaData
 from api.autotrader import AutoTrader
-from api.paper_broker import PaperBroker
+from api.paper_broker import DEFAULT_STARTING_CASH, PaperBroker
 from api.database import (
     init_db,
     watchlist_list, watchlist_add, watchlist_remove, watchlist_clear,
@@ -102,6 +103,7 @@ async def lifespan(app: FastAPI):
     top50_labels.init()
     trade_research_store.init()
     trade_paper.init()
+    performance.init()
     top50_job = None
     if top50_service.schedule_enabled():
         top50_job = asyncio.create_task(top50_router.daily_loop())
@@ -985,7 +987,7 @@ async def start_auto_session(request: AutoSessionStartRequest):
             )
 
     if request.paper_mode:
-        broker = PaperBroker(starting_cash=25_000)
+        broker = PaperBroker(starting_cash=DEFAULT_STARTING_CASH)
         logger.info("AutoTrader starting in PAPER mode — no real orders will be placed")
     else:
         if os.environ.get("ENABLE_LIVE_AUTOTRADER", "").lower() not in {"1", "true", "yes"}:
@@ -1092,6 +1094,12 @@ async def _analytics_daily_loop() -> None:
         except Exception:
             logger.exception("Analytics daily job error")
         await asyncio.sleep(300)
+
+
+@app.get("/performance")
+def get_performance():
+    """Both $25,000 paper accounts side by side (AutoPilot, Trade Research), plus Claude spend."""
+    return performance.build()
 
 
 @app.get("/auto/paper-report")

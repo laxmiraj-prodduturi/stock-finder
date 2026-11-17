@@ -10,6 +10,7 @@ import AutoPilot from './components/AutoPilot'
 import DailyPicks from './components/DailyPicks'
 import Top50 from './components/Top50'
 import TradeResearch from './components/TradeResearch'
+import Performance from './components/Performance'
 import Nav from './components/Nav'
 import Login from './components/Login'
 import { useWatchlist } from './hooks/useWatchlist'
@@ -218,6 +219,9 @@ export default function App() {
           )}
           {activePage === 'research' && (
             <TradeResearch />
+          )}
+          {activePage === 'performance' && (
+            <Performance />
           )}
           {activePage === 'portfolio' && (
             <Portfolio watchlist={watchlist} onScanAll={handleScanAll} portfolio={portfolio} />
