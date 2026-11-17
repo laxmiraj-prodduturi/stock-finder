@@ -54,3 +54,31 @@ def test_paper_broker_tracks_short_entry_and_cover_pnl():
     assert stats["realized_pnl"] == 10.0
     assert stats["wins"] == 1
     assert stats["losses"] == 0
+
+
+def test_order_ids_do_not_repeat_across_broker_instances(monkeypatch):
+    # auto_position.entry_order_id is UNIQUE across days; a fresh broker each
+    # session used to restart at PAPER-000001 and collide with old rows.
+    import api.paper_broker as pb
+    from datetime import datetime, timezone
+
+    stamps = iter([datetime(2026, 11, 16, 14, 15, tzinfo=timezone.utc),
+                   datetime(2026, 11, 17, 14, 15, tzinfo=timezone.utc)])
+
+    class FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(stamps)
+
+    monkeypatch.setattr(pb, "datetime", FakeDatetime)
+    first, second = PaperBroker(), PaperBroker()
+    monkeypatch.setattr(pb, "datetime", datetime)
+
+    def place(broker):
+        resp = broker.place_equity_limit_order(
+            symbol="AAPL", side="buy", quantity=1, price=Decimal("50.00"))
+        return resp["order"]["id"]
+
+    a, b = place(first), place(second)
+    assert a != b
+    assert a.startswith("PAPER-") and len(a) <= 64

@@ -46,6 +46,10 @@ class PaperBroker:
     ) -> None:
         self._lock    = threading.Lock()
         self._counter = 0
+        # Order IDs are stored in auto_position.entry_order_id (UNIQUE) across
+        # sessions, so a per-broker counter alone would repeat PAPER-000001
+        # every day. The creation timestamp keeps IDs unique between sessions.
+        self._id_prefix = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
         self._on_fill = on_fill  # called after every fill: (order_dict, fill_price)
         self._orders: Dict[str, dict]    = {}   # order_id → order
         self._positions: Dict[str, dict] = {}   # symbol → position
@@ -60,7 +64,7 @@ class PaperBroker:
     def _new_id(self) -> str:
         with self._lock:
             self._counter += 1
-            return f"PAPER-{self._counter:06d}"
+            return f"PAPER-{self._id_prefix}-{self._counter:06d}"
 
     # ── Order placement (mirrors TradierTradingProvider public API) ───────────
 
