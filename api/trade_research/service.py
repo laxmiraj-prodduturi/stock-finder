@@ -13,7 +13,10 @@ Position sizing is never left to the model:
   shares = floor(budget / proposed limit price)
 
 Orders are placed only from a proposal, only for its exact ticker, side, whole-share count
-and limit price, after a broker preview, and only when the person presses the button.
+and limit price. In live mode only when the person presses the button. In paper mode the daily
+automatic run (auto_run, 10:00–15:30 ET) also places its own proposal's paper orders.
+
+Engines: rules (default, $0, rules.py) or claude (research.py, paid). Same proposal shape.
 
 Paper by default (paper.py: a simulated $25,000 cash account for the test period). Real orders
 go to Tradier only when TRADE_RESEARCH_MODE=live is set deliberately.
@@ -338,7 +341,12 @@ def run(params: dict, now: Optional[datetime] = None) -> dict:
             return {"status": "ready", "id": pid}
         if eng == "rules":
             _progress.update(stage="applying rules")
-            proposal = research.normalize(rules.propose(cands, meaning, acct, quotes, reviews, now))
+            open_orders = {"buy": set(), "sell": set()}
+            if paper.mode() == "paper":
+                for o in paper.orders(500):
+                    if o["status"] == "open":
+                        open_orders[o["side"]].add(o["symbol"])
+            proposal = research.normalize(rules.propose(cands, meaning, acct, quotes, reviews, now, open_orders))
             usage = {"engine": "rules", "model": rules.LABEL, "web_searches": 0, "est_cost_usd": 0}
         else:
             _progress.update(stage="Claude researching (web search)")

@@ -17,7 +17,7 @@ research can't do better than these rules, the research isn't worth its cost.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Dict, List
+from typing import Dict, List, Optional, Set
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
@@ -30,8 +30,11 @@ def _pct(v) -> str:
 
 
 def propose(cands: List[dict], meaning: dict, acct: dict, quotes: Dict[str, dict], reviews: List[dict],
-            now: datetime) -> dict:
-    held = {h["symbol"] for h in acct.get("holdings") or []}
+            now: datetime, open_orders: Optional[Dict[str, Set[str]]] = None) -> dict:
+    """open_orders: {"buy": {symbols}, "sell": {symbols}} with an open (unfilled) order, which are
+    treated as already bought / already being sold so a second run never doubles them."""
+    open_orders = open_orders or {}
+    held = {h["symbol"] for h in acct.get("holdings") or []} | set(open_orders.get("buy") or ())
     price_of = lambda s: (quotes.get(s) or {}).get("price")  # noqa: E731
     pick = next((c for c in cands if c["symbol"] not in held and price_of(c["symbol"])), None)
     skipped_held = [c["symbol"] for c in cands if c["symbol"] in held]
@@ -44,14 +47,14 @@ def propose(cands: List[dict], meaning: dict, acct: dict, quotes: Dict[str, dict
             "summary": (f"Rules: {pick['symbol']} is the highest-ranked Top 50 {pick['rating']} stock not already "
                         f"held ({_pct(pick.get('drawdown'))} below its 52-week high"
                         + (f", Top 50 score {score:.0f}" if score is not None else "") + ")."
-                        + (f" Already held, so skipped: {', '.join(skipped_held)}." if skipped_held else "")),
+                        + (f" Already held or on order, so skipped: {', '.join(skipped_held)}." if skipped_held else "")),
             "what_would_change_it": "Its 52-week label leaving Buy / Strong Buy, or the stock leaving the Top 50.",
         }
         plan = {"entry_low": price, "entry_high": price, "limit_price": price,
                 "rationale": "Limit at the current price: the paper order fills when the price is at or below it."}
     else:
         why = ("No Top 50 stock is labelled Strong Buy or Buy." if not cands else
-               "Every Strong Buy / Buy stock is already held." if len(skipped_held) == len(cands) else
+               "Every Strong Buy / Buy stock is already held or on order." if len(skipped_held) == len(cands) else
                "No live price for the candidates not yet held.")
         decision = {"action": "WAIT", "ticker": "", "summary": f"Rules: {why}",
                     "what_would_change_it": "A new Top 50 stock reaching Buy (25% or more below its 52-week high)."}
@@ -59,6 +62,8 @@ def propose(cands: List[dict], meaning: dict, acct: dict, quotes: Dict[str, dict
 
     sells = []
     for r in reviews:
+        if r["symbol"] in (open_orders.get("sell") or ()):
+            continue  # a sell order is already working
         price = price_of(r["symbol"])
         if price:
             sells.append({"symbol": r["symbol"], "action": "SELL", "trim_fraction": 1.0,

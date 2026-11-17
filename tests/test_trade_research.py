@@ -429,11 +429,19 @@ def test_rules_buys_the_first_candidate_not_held(rules_world):
     assert p["usage"]["engine"] == "rules" and p["usage"]["est_cost_usd"] == 0
 
 
+def test_rules_skips_stocks_with_an_open_order(rules_world):
+    rules_world.update(NVDA=170.0)                                         # above the limit: stays open
+    paper.place("NVDA", "buy", 1, 160.0, "day", None, now=MON_11AM)
+    assert paper.orders()[0]["status"] == "open"
+    p = store.get(service.run({})["id"])
+    assert p["ticker"] == "ISRG" and "on order" in p["proposal"]["decision"]["summary"]
+
+
 def test_rules_waits_when_everything_is_held(rules_world):
     paper.place("NVDA", "buy", 1, 170.0, "gtc", None, now=MON_11AM)
     paper.place("ISRG", "buy", 1, 510.0, "gtc", None, now=MON_11AM)
     p = store.get(service.run({})["id"])
-    assert p["decision"] == "WAIT" and "already held" in p["proposal"]["decision"]["summary"]
+    assert p["decision"] == "WAIT" and "already held or on order" in p["proposal"]["decision"]["summary"]
 
 
 def test_rules_runs_skip_claude_key_and_limit(rules_world, monkeypatch):
