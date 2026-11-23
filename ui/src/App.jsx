@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import ScanForm from './components/ScanForm'
 import ResultsPanel from './components/ResultsPanel'
 import WatchlistPanel from './components/WatchlistPanel'
@@ -12,7 +12,11 @@ import Top50 from './components/Top50'
 import TradeResearch from './components/TradeResearch'
 import Performance from './components/Performance'
 import WeeklyPicks from './components/WeeklyPicks'
-import Nav from './components/Nav'
+import Sidebar, { PAGE_IDS } from './components/Sidebar'
+import Overview from './components/Overview'
+import ResearchRadar from './components/ResearchRadar'
+import { PageHeader } from './ui/kit'
+import './ui/kit.css'
 import Login from './components/Login'
 import { useWatchlist } from './hooks/useWatchlist'
 import { usePortfolio } from './hooks/usePortfolio'
@@ -28,6 +32,44 @@ const DEFAULT_SETTINGS = {
 
 function loadAgentMode() {
   try { return localStorage.getItem('agent-mode') === 'true' } catch { return false }
+}
+
+function loadPage() {
+  try {
+    const p = localStorage.getItem('page')
+    return PAGE_IDS.includes(p) ? p : 'overview'
+  } catch { return 'overview' }
+}
+
+/** GET /overview every 2 minutes: the home page's data and the side menu's status dots. */
+function useOverview(user) {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch('/overview')
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      setData(await res.json()); setError(null)
+    } catch (e) { setError(String(e.message || e)) }
+  }, [])
+  useEffect(() => {
+    if (!user) return undefined
+    load()
+    const t = setInterval(load, 120_000)
+    return () => clearInterval(t)
+  }, [user, load])
+  return { data, error }
+}
+
+function strategyStatus(o) {
+  if (!o) return {}
+  const standDown = o.market?.stand_down
+  const latest = o.accounts?.weekly?.latest
+  return {
+    autopilot: standDown ? 'warn' : 'good',
+    research: o.accounts?.trade_research?.started ? 'good' : 'neutral',
+    weekly: !latest ? 'neutral' : latest.stand_down ? 'warn' : 'good',
+  }
 }
 
 function AgentToggle({ active, onChange }) {
@@ -51,7 +93,7 @@ function AgentToggle({ active, onChange }) {
 
 export default function App() {
   const { user, loading: authLoading, error: authError, login, logout } = useAuth()
-  const [activePage, setActivePage]   = useState('autopilot')
+  const [activePage, setActivePage]   = useState(loadPage)
   const [tickerInput, setTickerInput] = useState('AAPL TSLA NVDA')
   const [lastSettings, setLastSettings] = useState(DEFAULT_SETTINGS)
   const [result, setResult]           = useState(null)
@@ -63,6 +105,12 @@ export default function App() {
   const watchlist = useWatchlist(user)
   const portfolio = usePortfolio(user)
   const top50Alerts = useTop50Alerts(user)
+  const overview = useOverview(user)
+
+  useEffect(() => {
+    try { localStorage.setItem('page', activePage) } catch { /* ignore */ }
+    window.scrollTo(0, 0)
+  }, [activePage])
 
   // Persist agent mode across sessions
   useEffect(() => {
@@ -187,28 +235,20 @@ export default function App() {
   if (authLoading) return null
   if (!user) return <Login onLogin={login} error={authError} />
 
+  const watchlistPanel = (
+    <WatchlistPanel watchlist={watchlist} onScanAll={handleScanAll} portfolioSymbols={portfolio.symbols} />
+  )
+
   return (
-    <div className="app">
-      <header className="app-header">
-        <div className="app-title-row">
-          <h1>Stock Finder</h1>
-          <span className="app-subtitle">Day trading opportunity scanner</span>
-        </div>
-        <div className="header-right">
-          <AgentToggle active={agentMode} onChange={setAgentMode} />
-          <Nav activePage={activePage} onNavigate={setActivePage} badges={{ top50: top50Alerts }} />
-          <button className="logout-btn" onClick={logout} title={user}>Sign out</button>
-        </div>
-      </header>
+    <div className="shell">
+      <Sidebar activePage={activePage} onNavigate={setActivePage} badges={{ top50: top50Alerts }}
+               status={strategyStatus(overview.data)} user={user} onLogout={logout} />
 
-      <div className="app-layout">
-        <WatchlistPanel
-          watchlist={watchlist}
-          onScanAll={handleScanAll}
-          portfolioSymbols={portfolio.symbols}
-        />
-
-        <main className="app-main">
+      <main className="content">
+        <div className="content-inner">
+          {activePage === 'overview' && (
+            <Overview data={overview.data} error={overview.error} onNavigate={setActivePage} />
+          )}
           {activePage === 'autopilot' && (
             <AutoPilot />
           )}
@@ -220,6 +260,9 @@ export default function App() {
           )}
           {activePage === 'research' && (
             <TradeResearch />
+          )}
+          {activePage === 'radar' && (
+            <ResearchRadar />
           )}
           {activePage === 'weekly' && (
             <WeeklyPicks />
@@ -234,46 +277,58 @@ export default function App() {
             <WatchlistScreener watchlist={watchlist} onScanSelected={scanSelected} />
           )}
           {activePage === 'screener' && (
-            <Screener
-              watchlist={watchlist}
-              onScanSelected={scanSelected}
-              portfolioSymbols={portfolio.symbols}
-            />
+            <div className="app-layout">
+              {watchlistPanel}
+              <div className="app-main">
+                <Screener
+                  watchlist={watchlist}
+                  onScanSelected={scanSelected}
+                  portfolioSymbols={portfolio.symbols}
+                />
+              </div>
+            </div>
           )}
           {activePage === 'orders' && (
             <Orders />
           )}
           {activePage === 'scanner' && (
             <>
-              <ScanForm
-                tickerInput={tickerInput}
-                onTickerInputChange={setTickerInput}
-                onScan={handleScan}
-                onMonitor={handleMonitor}
-                loading={loading}
-                monitoring={monitor.active}
-                onStopMonitor={stopMonitor}
-                agentMode={agentMode}
-                portfolioStocks={portfolio.stocks}
-              />
-              {monitor.active && (
-                <div className="monitor-banner">
-                  <span>
-                    SSE monitor running every 2 min for <strong>{monitor.tickers.join(' ')}</strong>
-                  </span>
-                  <span>
-                    Last update: {monitor.lastUpdate ? new Date(monitor.lastUpdate).toLocaleTimeString() : 'waiting…'}
-                  </span>
-                  {monitor.error && <span className="monitor-error">{monitor.error}</span>}
-                  <button type="button" onClick={stopMonitor}>Stop</button>
+              <PageHeader title="Scanner" subtitle="Score a list of stocks for intraday setups"
+                          actions={<AgentToggle active={agentMode} onChange={setAgentMode} />} />
+              <div className="app-layout">
+                {watchlistPanel}
+                <div className="app-main">
+                  <ScanForm
+                    tickerInput={tickerInput}
+                    onTickerInputChange={setTickerInput}
+                    onScan={handleScan}
+                    onMonitor={handleMonitor}
+                    loading={loading}
+                    monitoring={monitor.active}
+                    onStopMonitor={stopMonitor}
+                    agentMode={agentMode}
+                    portfolioStocks={portfolio.stocks}
+                  />
+                  {monitor.active && (
+                    <div className="monitor-banner">
+                      <span>
+                        SSE monitor running every 2 min for <strong>{monitor.tickers.join(' ')}</strong>
+                      </span>
+                      <span>
+                        Last update: {monitor.lastUpdate ? new Date(monitor.lastUpdate).toLocaleTimeString() : 'waiting…'}
+                      </span>
+                      {monitor.error && <span className="monitor-error">{monitor.error}</span>}
+                      <button type="button" onClick={stopMonitor}>Stop</button>
+                    </div>
+                  )}
+                  {error && <div className="error-banner">Error: {error}</div>}
+                  {result && <ResultsPanel result={result} watchlist={watchlist} />}
                 </div>
-              )}
-              {error && <div className="error-banner">Error: {error}</div>}
-              {result && <ResultsPanel result={result} watchlist={watchlist} />}
+              </div>
             </>
           )}
-        </main>
-      </div>
+        </div>
+      </main>
     </div>
   )
 }

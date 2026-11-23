@@ -88,6 +88,7 @@ FIXED = {
     "UI_DIST": "__HOME__/stockfinder/ui/dist",
     # this machine researches; AWS trades
     "WEEKLY_RESEARCH_ENABLED": "true", "WEEKLY_MODEL": model, "WEEKLY_PAPER": "false",
+    "RADAR_ENABLED": "true",   # the always-on research radar (api/radar)
     "WEEKLY_PUSH_URL": push_url, "WEEKLY_PUSH_TOKEN": src.get("WEEKLY_IMPORT_TOKEN") or "",
     # nothing else runs here: no AutoPilot, no Trade Research, no Claude, no backups
     "AUTOPILOT_AUTOSTART": "false", "TRADE_RESEARCH_AUTO": "false", "TRADE_RESEARCH_ENABLED": "false",
@@ -116,7 +117,7 @@ say "Installing Python and the app's packages"
   cd ~/stockfinder
   [ -x .venv/bin/python ] || "$UV" venv --python 3.12 .venv -q
   # --only-binary: newer cryptography releases have no Intel-Mac wheel; take the newest that does
-  "$UV" pip install --python .venv/bin/python -q --only-binary cryptography ".[api]"
+  "$UV" pip install --python .venv/bin/python -q --only-binary cryptography,torch ".[api,radar]"
   .venv/bin/python -c "import fastapi, yfinance; print(\"packages ok\")"'
 
 say "Installing Ollama"

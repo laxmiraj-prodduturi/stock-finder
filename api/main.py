@@ -26,11 +26,12 @@ from pydantic import BaseModel, Field
 
 from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
-from api import (analytics, autopilot_schedule, daily_picks, market_calendar, paper_report, performance,
+from api import (analytics, autopilot_schedule, daily_picks, market_calendar, overview, paper_report, performance,
                  picks_service, universe)
 from api.top50 import labels as top50_labels, router as top50_router, service as top50_service, store as top50_store
 from api.trade_research import paper as trade_paper, router as trade_research_router, store as trade_research_store
 from api.weekly import paper as weekly_paper, router as weekly_router, service as weekly_service, store as weekly_store
+from api.radar import router as radar_router, store as radar_store, watch as radar_watch
 from api.alpaca import AlpacaData
 from api.autotrader import AutoTrader
 from api.paper_broker import DEFAULT_STARTING_CASH, PaperBroker
@@ -106,6 +107,7 @@ async def lifespan(app: FastAPI):
     trade_paper.init()
     performance.init()
     weekly_store.init()
+    radar_store.init()
     top50_job = None
     if top50_service.schedule_enabled():
         top50_job = asyncio.create_task(top50_router.daily_loop())
@@ -114,7 +116,11 @@ async def lifespan(app: FastAPI):
                         if top50_labels.schedule_enabled() else None)
     trade_paper_job = asyncio.create_task(trade_research_router.paper_fill_loop())
     trade_auto_job = asyncio.create_task(trade_research_router.auto_paper_loop())
-    weekly_research_job = weekly_paper_job = weekly_watch_job = None
+    weekly_research_job = weekly_paper_job = weekly_watch_job = radar_watch_job = radar_worker_job = None
+    if radar_watch.enabled():
+        radar_watch_job = asyncio.create_task(radar_router.watch_loop())
+        radar_worker_job = asyncio.create_task(radar_router.worker_loop())
+        logger.info("Research radar: watching holdings, Daily Picks and the Top 50 around the clock")
     if weekly_service.research_enabled():
         weekly_research_job = asyncio.create_task(weekly_router.research_loop())
         logger.info("Weekly Picks: local-model research %s (model %s)",
@@ -125,7 +131,7 @@ async def lifespan(app: FastAPI):
         logger.info("Weekly Picks: receiving picks at %s and paper trading them", weekly_router.IMPORT_PATH)
     yield
     for task in (scheduler, daily_job, top50_job, top50_labels_job, trade_paper_job, trade_auto_job,
-                 weekly_research_job, weekly_paper_job, weekly_watch_job):
+                 weekly_research_job, weekly_paper_job, weekly_watch_job, radar_watch_job, radar_worker_job):
         if task:
             task.cancel()
 
@@ -133,6 +139,7 @@ app = FastAPI(title="Stock Finder API", version="0.1.0", lifespan=lifespan)
 app.include_router(top50_router.router)
 app.include_router(trade_research_router.router)
 app.include_router(weekly_router.router)
+app.include_router(radar_router.router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -167,7 +174,8 @@ async def auth_middleware(request: Request, call_next):
     if request.url.path in _PUBLIC_PATHS or _is_ui_path(request.url.path):
         return await call_next(request)
     # The research machine posts its picks with a shared token instead of a login session
-    if request.url.path == weekly_router.IMPORT_PATH and weekly_router.import_token_ok(request):
+    if (request.url.path == weekly_router.IMPORT_PATH or request.url.path in radar_router.TOKEN_PATHS) \
+            and weekly_router.import_token_ok(request):
         return await call_next(request)
     token = request.cookies.get("session_token")
     if not token or not decode_token(token):
@@ -1111,6 +1119,12 @@ async def _analytics_daily_loop() -> None:
         except Exception:
             logger.exception("Analytics daily job error")
         await asyncio.sleep(300)
+
+
+@app.get("/overview")
+def get_overview():
+    """The Overview page: accounts, market, recent trades, schedule, system (api/overview.py)."""
+    return overview.build()
 
 
 @app.get("/performance")

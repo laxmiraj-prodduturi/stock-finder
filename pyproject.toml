@@ -34,6 +34,12 @@ api = [
     "bcrypt>=4.0",
     "boto3>=1.40",   # nightly database backup to S3 (api/analytics.py)
 ]
+radar = [
+    # Research radar on the research machine only (FinBERT headline sentiment). torch 2.2.2 is the
+    # last release with Intel-Mac wheels; transformers 4.4x still supports it.
+    "torch>=2.2,<2.3",
+    "transformers>=4.40,<4.47",
+]
 research = [
     "lxml>=5.0",   # only for research.data.refresh_sp1500() (reads Wikipedia tables)
 ]
