@@ -195,8 +195,9 @@ def run(trigger: str = "manual", week: Optional[str] = None, now: Optional[datet
                 _set(stage=f"model review: {c['symbol']}", done=i - 1, total=len(chosen))
                 c["news"] = dossier.headlines(c["symbol"], c.get("name"), since)
                 c["filings"] = dossier.filings(c["symbol"], now - timedelta(days=14))
+                c["sheet"] = dossier.stock_text(c["symbol"], c)
                 try:
-                    c["review"], u = research.review(c["symbol"], dossier.stock_text(c["symbol"], c), mkt_text, week)
+                    c["review"], u = research.review(c["symbol"], c["sheet"], mkt_text, week)
                     research.add_usage(usage, u)
                 except Exception as exc:
                     logger.warning("weekly: review failed for %s: %s", c["symbol"], exc)
@@ -229,13 +230,14 @@ def run(trigger: str = "manual", week: Optional[str] = None, now: Optional[datet
             p["example_shares"], p["example_cost"] = s["shares"], s["cost"]
 
         usage["minutes"] = round((_time.monotonic() - t0) / 60, 1)
-        market = {**mkt, "note": ranked.get("market_note"), "notes": ranked.get("notes"),
+        market = {**mkt, "text": mkt_text, "stand_down": stand_down,
+                  "note": ranked.get("market_note"), "notes": ranked.get("notes"),
                   "top50_date": top50_date, "earnings_gap": earnings_gap, "plan_params": plan.params(),
                   "week": plan.week_dates(monday), "excluded": excluded,
                   "not_reviewed": [c["symbol"] for c in not_reviewed]}
         candidates = [{"symbol": c["symbol"], "name": c.get("name"), "theme": c.get("theme"),
                        "tech_score": c["tech_score"], "tech": c["tech"], "review": c.get("review"),
-                       "news": c.get("news") or []} for c in chosen]
+                       "news": c.get("news") or [], "sheet": c.get("sheet")} for c in chosen]
         store.finish(run_id, status="ready", market=market, picks=picks, candidates=candidates, usage=usage)
         logger.info("Weekly research %s for %s: %d reviewed, %d kept, %d picks in %.1f min",
                     run_id, week, len(chosen), len(kept), len(picks), usage["minutes"])
@@ -244,6 +246,9 @@ def run(trigger: str = "manual", week: Optional[str] = None, now: Optional[datet
     except Exception as exc:
         logger.exception("Weekly research failed")
         store.finish(run_id, status="failed", usage=usage or None, error=f"{type(exc).__name__}: {exc}"[:500])
+        from api.weekly import notify
+        notify.failure_email("weekly research failed", f"Run {run_id} for the week of {week}: {type(exc).__name__}: {exc}",
+                             f"run-{run_id}")
         return {"status": "failed", "run_id": run_id, "error": str(exc)}
     finally:
         _set(running=False, stage="idle")
@@ -290,6 +295,11 @@ def push(run_id: int, attempts: int = 4) -> dict:
         _time.sleep(min(60, 5 * 2 ** i))
     store.set_push(run_id, res)
     logger.info("Weekly push of run %s: %s", run_id, res.get("status"))
+    if res.get("status") == "failed" and attempts > 1:
+        from api.weekly import notify
+        notify.failure_email("sending the picks to AWS failed",
+                             f"Run {run_id} (week of {run['week_of']}): {res.get('detail')}. The run is saved on the "
+                             "research Mac and can be sent again.", f"push-{run_id}")
     return res
 
 

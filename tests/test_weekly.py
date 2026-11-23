@@ -15,8 +15,9 @@ ET = ZoneInfo("America/New_York")
 def _tables(_isolated_db, monkeypatch):
     store.init()
     for k in ("WEEKLY_RESEARCH_ENABLED", "WEEKLY_PUSH_URL", "WEEKLY_PUSH_TOKEN", "WEEKLY_IMPORT_TOKEN",
-              "WEEKLY_EXTRA_SYMBOLS", "WEEKLY_PAPER"):
+              "WEEKLY_EXTRA_SYMBOLS", "WEEKLY_PAPER", "NOTIFY_EMAIL_TO", "NOTIFY_SMTP_USER", "NOTIFY_SMTP_PASSWORD"):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("WEEKLY_COMPARE", "false")   # never call Claude from tests
 
 
 def et(*a):
@@ -166,6 +167,8 @@ def test_import_endpoint_needs_the_token(monkeypatch):
     from fastapi.testclient import TestClient
     from api.main import app
     monkeypatch.setenv("WEEKLY_IMPORT_TOKEN", "t" * 32)
+    from api.weekly import router
+    monkeypatch.setattr(router.compare, "start", router.compare.build_and_notify)   # no background thread in tests
     monkeypatch.setattr(paper.plan, "week_dates", lambda m, n=None: {"first": "2026-11-23", "entry_deadline": "2099-01-01", "last": "2026-11-27"})
     c = TestClient(app)
     body = {"origin_id": 7, "week_of": "2026-11-23", "picks": [PICK], "host": "personal.local"}
@@ -175,6 +178,7 @@ def test_import_endpoint_needs_the_token(monkeypatch):
     assert r.status_code == 200 and r.json()["created"] and r.json()["paper"]["created"] == 1
     again = c.post("/weekly/import", json=body, headers={"X-Weekly-Token": "t" * 32}).json()
     assert again["created"] is False                      # same run sent twice is stored once
+    assert {l["source"]: l["status"] for l in store.lists_for_run(r.json()["run_id"])}["claude"] == "skipped"
 
 
 def _open(monkeypatch):
@@ -220,3 +224,159 @@ def test_paper_stop_and_time_exit_and_expiry(monkeypatch):
 def test_weekend_import_waits_for_monday(monkeypatch):
     _open(monkeypatch)
     assert paper.check(et(2026, 11, 20, 10), q(99))["filled"] == 0           # a trading day before week_of
+
+
+# ── comparison, scorecard, email ─────────────────────────────────────────────
+
+from api.weekly import compare, notify, scorecard  # noqa: E402
+
+
+def test_strict_schema_is_accepted_shape():
+    sch = compare.REVIEW_STRICT
+    text = str(sch)
+    assert "minimum" not in text and "maxItems" not in text
+    assert sch["additionalProperties"] is False and set(sch["required"]) == set(sch["properties"])
+    assert compare.RANK_STRICT["properties"]["picks"]["items"]["additionalProperties"] is False
+
+
+P = {"symbol": "AAA", "entry_limit": 100.0, "stop": 97.0, "target": 104.5}
+
+
+def bar(d, o, h, l, c):
+    return {"date": d, "open": o, "high": h, "low": l, "close": c}
+
+
+def test_simulate_fill_then_target():
+    r = scorecard.simulate(P, [bar("2026-11-23", 101, 102, 99.5, 100.5), bar("2026-11-24", 101, 105, 100.5, 104)],
+                           "2026-11-24", "2026-11-27")
+    assert r["fill"] == 100.0 and r["reason"] == "target" and r["r"] == 1.5 and r["final"]
+
+
+def test_simulate_gap_down_fill_at_open_and_stop_first_on_a_wide_day():
+    r = scorecard.simulate(P, [bar("2026-11-23", 99, 99.5, 98, 99), bar("2026-11-24", 99, 106, 96, 100)],
+                           "2026-11-24", "2026-11-27")
+    assert r["fill"] == 99 and r["reason"] == "stop" and r["exit"] == 97.0
+
+
+def test_simulate_skips_opens_below_stop_and_expires():
+    r = scorecard.simulate(P, [bar("2026-11-23", 96, 99, 95, 98), bar("2026-11-24", 101, 102, 100.5, 101),
+                               bar("2026-11-25", 99, 100, 98, 99)], "2026-11-24", "2026-11-27")
+    assert not r["filled"] and r["reason"] == "not_filled" and r["final"] and r["ret_pct"] == 0
+
+
+def test_simulate_week_end_and_in_progress():
+    week = [bar("2026-11-23", 100.5, 101, 99.8, 100.2), bar("2026-11-24", 100, 102, 99, 101),
+            bar("2026-11-25", 101, 102, 100, 101.5), bar("2026-11-27", 101.5, 103, 101, 102)]
+    r = scorecard.simulate(P, week, "2026-11-24", "2026-11-27")
+    assert r["reason"] == "week_end" and r["exit"] == 102 and r["final"]
+    r = scorecard.simulate(P, week[:2], "2026-11-24", "2026-11-27")
+    assert r["reason"] == "open" and not r["final"]
+    s = scorecard.summarize([r, scorecard.simulate(P, [], "2026-11-24", "2026-11-27")])
+    assert s["picks"] == 2 and s["filled"] == 1 and not s["final"]
+
+
+def _received(stand_down=False):
+    cands = [{"symbol": s, "name": s, "theme": th, "tech_score": sc, "sheet": f"STOCK {s}",
+              "tech": {"close": 100.0, "atr14": 2.0, "ret_1w": 1, "ret_3m": 5, "rsi14": 55, "dist_sma20_atr": 0.5},
+              "review": None} for s, th, sc in (("AAA", "chips", 90), ("BBB", "chips", 80), ("CCC", "chips", 70), ("DDD", "banks", 60))]
+    body = {"origin_id": 9, "week_of": "2026-11-23", "picks": [PICK], "candidates": cands, "host": "mac",
+            "market": {"text": "SPY calm", "vix": 35 if stand_down else 18, "stand_down": stand_down}}
+    rid, _ = store.save_import(service.clean_import(body), "import:mac")
+    return rid
+
+
+def test_compare_builds_three_lists_with_the_same_plan(monkeypatch):
+    monkeypatch.setenv("WEEKLY_COMPARE", "true")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    seen = []
+
+    def fake(system, user, schema):
+        seen.append(user)
+        if "CANDIDATES" in user:
+            return {"market_note": "ok", "picks": [{"symbol": "DDD", "why": "best"}]}, {"calls": 1, "cost_usd": 0.01}
+        return {"notes": "", "setup": "breakout", "news_read": "neutral", "verdict": "candidate", "conviction": 7,
+                "thesis": [], "risks": [], "catalysts_this_week": []}, {"calls": 1, "cost_usd": 0.01}
+    monkeypatch.setattr(compare, "claude_json", fake)
+    rid = _received()
+    compare.build(rid)
+    lists = {l["source"]: l for l in store.lists_for_run(rid)}
+    assert [p["symbol"] for p in lists["numbers"]["picks"]] == ["AAA", "BBB", "DDD"]     # theme cap drops CCC
+    assert [p["symbol"] for p in lists["claude"]["picks"]] == ["DDD"]
+    assert lists["claude"]["picks"][0]["entry_limit"] == plan.levels(100.0, 2.0)["entry_limit"]
+    assert lists["claude"]["detail"]["usage"]["cost_usd"] == 0.05
+    assert all("SPY calm" in u for u in seen) and any("STOCK AAA" in u for u in seen)   # same facts as the local model
+
+
+def test_compare_skips_a_stand_down_week(monkeypatch):
+    monkeypatch.setattr(compare, "claude_json", lambda *a: pytest.fail("Claude must not be called"))
+    rid = _received(stand_down=True)
+    assert compare.build(rid)["status"] == "stand_down"
+    assert {l["source"]: l["status"] for l in store.lists_for_run(rid)} == {"local": "ready", "claude": "skipped", "numbers": "skipped"}
+
+
+class FakeSMTP:
+    sent = []
+
+    def __init__(self, host, port, timeout=None):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    esmtp_features = {"auth": "LOGIN PLAIN XOAUTH2"}
+
+    def starttls(self):
+        pass
+
+    def ehlo(self):
+        return 250, b""
+
+    def login(self, u, p):
+        assert " " not in p
+
+    def send_message(self, m):
+        FakeSMTP.sent.append(m)
+
+
+@pytest.fixture
+def mail(monkeypatch):
+    FakeSMTP.sent = []
+    monkeypatch.setattr(notify.smtplib, "SMTP", FakeSMTP)
+    for k, v in (("NOTIFY_EMAIL_TO", "me@example.com"), ("NOTIFY_SMTP_USER", "me@example.com"),
+                 ("NOTIFY_SMTP_PASSWORD", "abcd efgh ijkl mnop")):
+        monkeypatch.setenv(k, v)
+    return FakeSMTP.sent
+
+
+def test_picks_email_once_per_run(mail):
+    rid = _received()
+    compare.build(rid)
+    assert notify.picks_email(rid) and not notify.picks_email(rid)
+    body = mail[0].get_content()
+    assert "Local model" in body and "Numbers only" in body and "AAA" in body and "Claude:" in body
+
+
+def test_missing_run_alert_after_monday_morning(mail, monkeypatch):
+    from api.weekly import router
+    monkeypatch.setattr(router.scorecard, "score_week", lambda wk: None)
+    assert router.watch_tick(et(2026, 11, 23, 7, 30)) == {}                    # before 08:00 Monday
+    assert router.watch_tick(et(2026, 11, 23, 9, 0))["missing"] is True
+    assert router.watch_tick(et(2026, 11, 23, 10, 0)).get("missing") is False   # sent once
+    assert "no research run" in mail[0]["Subject"]
+
+
+def test_results_email_when_the_week_is_final(mail, monkeypatch):
+    from api.weekly import router
+    rid = _received()
+    compare.build(rid)
+    week = [bar("2026-11-23", 99.5, 101, 99, 100.5), bar("2026-11-24", 101, 105, 100.5, 104), bar("2026-11-27", 104, 105, 103, 104)]
+    monkeypatch.setattr(scorecard, "week_bars", lambda syms, a, b: {s: week for s in syms})
+    monkeypatch.setattr(scorecard, "date", type("D", (date,), {"today": staticmethod(lambda: date(2026, 11, 28))}))
+    store.mark_notice("missing", "2026-11-30")
+    out = router.watch_tick(et(2026, 11, 28, 10, 0))                            # Saturday after the week
+    assert out == {"results 2026-11-23": True}
+    assert "results" in mail[-1]["Subject"] and "SPY that week" in mail[-1].get_content()
+    assert compare.overview()["totals"]["numbers"]["weeks"] == 1

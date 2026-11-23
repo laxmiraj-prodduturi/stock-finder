@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 
 // Weekly swing picks researched by a local open-source model (research machine) and paper traded
 // in their own $25,000 account (trading server). Data: GET /weekly/overview (api/weekly/router.py).
@@ -138,6 +138,57 @@ function Considered({ run }) {
   )
 }
 
+const LIST_NAMES = { local: 'Local model', claude: 'Claude', numbers: 'Numbers only' }
+
+function Compare({ c }) {
+  if (!c || !c.weeks?.length) return null
+  const srcs = ['local', 'claude', 'numbers']
+  const cell = (l) => {
+    if (!l) return <td style={td}>N/A</td>
+    if (l.status !== 'ready') return <td style={{ ...td, color: 'var(--muted)' }} title={l.detail?.why || l.error || ''}>{l.status}</td>
+    const sc = l.score
+    const syms = l.picks.map(p => p.symbol).join(', ') || 'no picks'
+    if (!sc) return <td style={{ ...td, whiteSpace: 'normal' }}>{syms}<div style={muted}>not scored yet</div></td>
+    return (
+      <td style={{ ...td, whiteSpace: 'normal', minWidth: 150 }}>
+        <span style={{ color: tone(sc.return_per_pick_pct), fontWeight: 600 }}>{signedPct(sc.return_per_pick_pct)}</span>
+        <span style={muted}> · {sc.filled}/{sc.picks} filled{num(sc.avg_r) ? ` · ${sc.avg_r > 0 ? '+' : ''}${sc.avg_r.toFixed(2)}R` : ''}{sc.final ? '' : ' · in progress'}</span>
+        <div style={muted}>{syms}</div>
+      </td>
+    )
+  }
+  return (
+    <div style={box}>
+      <div style={{ fontWeight: 700, color: '#fff', marginBottom: 4 }}>Local model vs Claude vs no AI</div>
+      <div style={{ ...muted, marginBottom: 10 }}>
+        Same 15 stocks, same facts, same rules: buy at the limit by Tuesday, stop, target or Friday exit, from daily prices.
+        Unfilled picks count as 0%. {c.claude_model ? `Claude: ${c.claude_model}.` : ''} It takes 8–12 weeks of picks before a difference means much.
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px 22px', marginBottom: 12 }}>
+        {srcs.map(s => {
+          const t = c.totals[s] || {}
+          return <Stat key={s} label={LIST_NAMES[s]} value={signedPct(t.sum_return_pct)} color={tone(t.sum_return_pct)}
+                       sub={`${t.weeks || 0} weeks · ${t.trades || 0} trades${num(t.avg_r) ? ` · ${t.avg_r > 0 ? '+' : ''}${t.avg_r.toFixed(2)}R` : ''}`} />
+        })}
+      </div>
+      <div style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead><tr>{['Week', 'Local model', 'Claude', 'Numbers only', 'SPY'].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
+          <tbody>
+            {c.weeks.map(w => (
+              <tr key={w.week_of}>
+                <td style={td}>{w.week_of}</td>
+                {srcs.map(s => <React.Fragment key={s}>{cell(w.lists[s])}</React.Fragment>)}
+                <td style={{ ...td, color: tone(w.spy_pct) }}>{signedPct(w.spy_pct)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 function Paper({ p }) {
   if (!p) return null
   const statusColor = { open: 'var(--yellow)', closed: 'var(--text)', expired: 'var(--muted)', cancelled: 'var(--muted)' }
@@ -227,6 +278,7 @@ export default function WeeklyPicks() {
       )}
       {err && <div style={{ ...box, color: 'var(--red)' }}>{err}</div>}
       <Research run={latest} />
+      <Compare c={data.compare} />
       <Paper p={data.paper} />
       <div style={muted}>{data.disclaimer}</div>
     </div>

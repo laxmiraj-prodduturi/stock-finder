@@ -81,7 +81,8 @@ from dotenv import dotenv_values
 model, push_url = sys.argv[1], sys.argv[2]
 src = dotenv_values(".env")
 COPY = ["TRADIER_API_KEY", "FINNHUB_API_KEY", "ALPACA_API_KEY", "ALPACA_API_SECRET",
-        "AUTH_USERNAME", "AUTH_PASSWORD_HASH", "AUTH_SECRET", "SEC_USER_AGENT"]
+        "AUTH_USERNAME", "AUTH_PASSWORD_HASH", "AUTH_SECRET", "SEC_USER_AGENT",
+        "NOTIFY_EMAIL_TO", "NOTIFY_SMTP_USER", "NOTIFY_SMTP_PASSWORD"]   # failure emails
 FIXED = {
     "MYSQL_URL": "sqlite:///__HOME__/stockfinder-data/stockfinder.db",
     "UI_DIST": "__HOME__/stockfinder/ui/dist",

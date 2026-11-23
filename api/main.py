@@ -114,17 +114,18 @@ async def lifespan(app: FastAPI):
                         if top50_labels.schedule_enabled() else None)
     trade_paper_job = asyncio.create_task(trade_research_router.paper_fill_loop())
     trade_auto_job = asyncio.create_task(trade_research_router.auto_paper_loop())
-    weekly_research_job = weekly_paper_job = None
+    weekly_research_job = weekly_paper_job = weekly_watch_job = None
     if weekly_service.research_enabled():
         weekly_research_job = asyncio.create_task(weekly_router.research_loop())
         logger.info("Weekly Picks: local-model research %s (model %s)",
                     weekly_service.schedule_label(), weekly_router.llm.model())
     if weekly_paper.enabled():
         weekly_paper_job = asyncio.create_task(weekly_router.paper_loop())
+        weekly_watch_job = asyncio.create_task(weekly_router.watch_loop())
         logger.info("Weekly Picks: receiving picks at %s and paper trading them", weekly_router.IMPORT_PATH)
     yield
     for task in (scheduler, daily_job, top50_job, top50_labels_job, trade_paper_job, trade_auto_job,
-                 weekly_research_job, weekly_paper_job):
+                 weekly_research_job, weekly_paper_job, weekly_watch_job):
         if task:
             task.cancel()
 
