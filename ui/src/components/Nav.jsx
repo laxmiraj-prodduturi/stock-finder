@@ -3,6 +3,7 @@ const TABS = [
   { id: 'picks',     label: '🎯 Daily Pick' },
   { id: 'top50',     label: '🏆 Top 50' },
   { id: 'research',  label: '🔎 Trade Research' },
+  { id: 'weekly',    label: '📅 Weekly Picks' },
   { id: 'performance', label: '📈 Performance' },
   { id: 'portfolio', label: 'Portfolio' },
   { id: 'watchlist', label: 'Watchlist' },

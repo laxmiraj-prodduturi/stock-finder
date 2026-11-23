@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Ollama server for the local model. __HOME__ / __OLLAMA__ are filled in by scripts/deploy-local-ai.sh.
+     Tuned for 8 GB: one model, one request at a time, 8-bit KV cache (about half the memory of the
+     default), listening on localhost only. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.stockfinder.ollama</string>
+  <key>ProgramArguments</key>
+  <array><string>__OLLAMA__</string><string>serve</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>OLLAMA_HOST</key><string>127.0.0.1:11434</string>
+    <key>OLLAMA_MAX_LOADED_MODELS</key><string>1</string>
+    <key>OLLAMA_NUM_PARALLEL</key><string>1</string>
+    <key>OLLAMA_FLASH_ATTENTION</key><string>1</string>
+    <key>OLLAMA_KV_CACHE_TYPE</key><string>q8_0</string>
+    <key>OLLAMA_KEEP_ALIVE</key><string>10m</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>__HOME__/stockfinder-data/ollama.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/stockfinder-data/ollama.log</string>
+</dict>
+</plist>
