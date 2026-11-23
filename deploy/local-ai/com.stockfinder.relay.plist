@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- LAN relay (see lan-relay.py): Apple's Python passes port 8000 to the app on 127.0.0.1:8001.
+     __HOME__ is filled in by scripts/deploy-local-ai.sh. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.stockfinder.relay</string>
+  <key>ProgramArguments</key>
+  <array><string>/usr/bin/python3</string><string>__HOME__/stockfinder/deploy/local-ai/lan-relay.py</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>__HOME__/stockfinder-data/relay.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/stockfinder-data/relay.log</string>
+</dict>
+</plist>

@@ -9,7 +9,8 @@
 #   ~/stockfinder          the app (code replaced on every deploy; .env and .venv kept)
 #   ~/stockfinder-data     SQLite database and logs (never touched by a deploy)
 #   ~/stockfinder-ai       uv (Python manager) and the Ollama binary, if Ollama isn't installed already
-#   ~/Library/LaunchAgents com.stockfinder.ollama + com.stockfinder.app, started at login, restarted if they stop
+#   ~/Library/LaunchAgents com.stockfinder.ollama, .app (127.0.0.1:8001) and .relay (LAN port 8000),
+#                          started at login, restarted if they stop
 #
 # Its .env is generated here: only the market-data keys and the login are copied from your
 # .env (no Anthropic key: research uses the local model only), plus the research-machine
@@ -127,21 +128,35 @@ ollama_bin=$("${SSH[@]}" 'for p in "$(command -v ollama 2>/dev/null)" /opt/homeb
 echo "Ollama: $ollama_bin ($("${SSH[@]}" "'$ollama_bin' --version 2>/dev/null | tail -1"))"
 
 say "Starting the services"
-"${SSH[@]}" "set -e
-  U=\$(id -u); LA=~/Library/LaunchAgents; mkdir -p \$LA
-  chmod +x ~/stockfinder/deploy/local-ai/run-app.sh
-  # Ollama: ours, unless the Ollama app is already serving on 11434
-  if curl -fs -m 3 http://127.0.0.1:11434/api/version >/dev/null && ! launchctl print gui/\$U/com.stockfinder.ollama >/dev/null 2>&1; then
-    echo 'Ollama is already running on this Mac: using it.'
-  else
-    sed -e \"s#__HOME__#\$HOME#g\" -e \"s#__OLLAMA__#$ollama_bin#g\" ~/stockfinder/deploy/local-ai/com.stockfinder.ollama.plist > \$LA/com.stockfinder.ollama.plist
-    launchctl bootout gui/\$U/com.stockfinder.ollama 2>/dev/null || true
-    launchctl bootstrap gui/\$U \$LA/com.stockfinder.ollama.plist
-  fi
-  sed \"s#__HOME__#\$HOME#g\" ~/stockfinder/deploy/local-ai/com.stockfinder.app.plist > \$LA/com.stockfinder.app.plist
-  launchctl bootout gui/\$U/com.stockfinder.app 2>/dev/null || true
-  launchctl bootstrap gui/\$U \$LA/com.stockfinder.app.plist" \
+"${SSH[@]}" "OLLAMA_BIN='$ollama_bin' bash -s" <<'REMOTE' \
   || fail "launchctl failed. The services need someone logged in on that Mac (a login session); log in there and rerun."
+set -e
+U=$(id -u); LA=~/Library/LaunchAgents; SRC=~/stockfinder/deploy/local-ai
+mkdir -p "$LA"; chmod +x "$SRC/run-app.sh"
+
+stop() {   # unload and wait until launchd has really let go (bootstrap right after bootout fails with error 5)
+  launchctl bootout "gui/$U/com.stockfinder.$1" 2>/dev/null || true
+  for _ in $(seq 1 15); do launchctl print "gui/$U/com.stockfinder.$1" >/dev/null 2>&1 || return 0; sleep 1; done
+}
+start() {
+  for _ in 1 2 3; do launchctl bootstrap "gui/$U" "$LA/com.stockfinder.$1.plist" 2>/dev/null && return 0; sleep 3; done
+  launchctl bootstrap "gui/$U" "$LA/com.stockfinder.$1.plist"   # last try shows the error
+}
+
+# Ollama: ours, unless the Ollama app is already serving on 11434
+if curl -fs -m 3 http://127.0.0.1:11434/api/version >/dev/null && ! launchctl print "gui/$U/com.stockfinder.ollama" >/dev/null 2>&1; then
+  echo 'Ollama is already running on this Mac: using it.'
+else
+  sed -e "s#__HOME__#$HOME#g" -e "s#__OLLAMA__#$OLLAMA_BIN#g" "$SRC/com.stockfinder.ollama.plist" > "$LA/com.stockfinder.ollama.plist"
+  stop ollama; start ollama
+fi
+for svc in app relay; do
+  sed "s#__HOME__#$HOME#g" "$SRC/com.stockfinder.$svc.plist" > "$LA/com.stockfinder.$svc.plist"
+  stop "$svc"
+done
+start app
+start relay
+REMOTE
 
 say "Downloading the model $MODEL (first time: a few GB)"
 "${SSH[@]}" "for i in \$(seq 1 20); do curl -fs -m 2 http://127.0.0.1:11434/api/version >/dev/null && break; sleep 1; done
@@ -149,7 +164,7 @@ say "Downloading the model $MODEL (first time: a few GB)"
 
 say "Checking"
 for _ in $(seq 1 30); do
-  if "${SSH[@]}" "curl -fs -m 3 http://127.0.0.1:8000/health >/dev/null"; then
+  if "${SSH[@]}" "curl -fs -m 3 http://127.0.0.1:8001/health >/dev/null && curl -fs -m 3 http://127.0.0.1:8000/health >/dev/null"; then
     lan=$("${SSH[@]}" "ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo ${HOST#*@}")
     printf '\n\033[32mDone: %s is running.\033[0m  Open http://%s:8000 (Weekly Picks tab)\n' "$commit" "$lan"
     "${SSH[@]}" "memory_pressure 2>/dev/null | tail -1; '$ollama_bin' list 2>/dev/null | sed -n 1,5p"
