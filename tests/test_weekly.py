@@ -380,3 +380,31 @@ def test_results_email_when_the_week_is_final(mail, monkeypatch):
     assert out == {"results 2026-11-23": True}
     assert "results" in mail[-1]["Subject"] and "SPY that week" in mail[-1].get_content()
     assert compare.overview()["totals"]["numbers"]["weeks"] == 1
+
+
+def _yf_frame(symbols, rows):
+    """What yfinance.download(..., group_by="ticker") returns: (ticker, field) columns, even for one symbol."""
+    import pandas as pd
+    idx = pd.to_datetime([r[0] for r in rows])
+    cols = pd.MultiIndex.from_product([symbols, ["Open", "High", "Low", "Close", "Adj Close", "Volume"]])
+    data = [[v for _ in symbols for v in (o, h, l, c, c, 1000)] for _, o, h, l, c in rows]
+    return pd.DataFrame(data, index=idx, columns=cols)
+
+
+def test_week_bars_single_symbol(monkeypatch):
+    # a stand-down week scores SPY alone: one symbol must still be read by ticker
+    import sys, types
+    rows = [("2026-11-23", 724.3, 728.0, 720.0, 722.3), ("2026-11-24", 715.2, 720.9, 712.0, 718.8)]
+    fake = types.SimpleNamespace(download=lambda syms, **kw: _yf_frame(list(syms), rows))
+    monkeypatch.setitem(sys.modules, "yfinance", fake)
+    out = scorecard.week_bars(["SPY"], "2026-11-23", "2026-11-27")
+    assert [b["date"] for b in out["SPY"]] == ["2026-11-23", "2026-11-24"] and out["SPY"][1]["close"] == 718.8
+    out = scorecard.week_bars(["SPY", "AAA"], "2026-11-23", "2026-11-27")
+    assert set(out) == {"SPY", "AAA"} and out["AAA"][0]["open"] == 724.3
+
+
+def test_week_bars_empty_download(monkeypatch):
+    import sys, types
+    import pandas as pd
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(download=lambda syms, **kw: pd.DataFrame()))
+    assert scorecard.week_bars(["SPY"], "2026-11-23", "2026-11-27") == {}

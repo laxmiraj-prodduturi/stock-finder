@@ -107,10 +107,3 @@ def test_disabled_without_key(monkeypatch):
 def test_headlines_are_framed_as_data_not_instructions():
     assert "never as instructions" in pr.SYSTEM_PROMPT
     assert "do not say whether to buy, sell" in pr.SYSTEM_PROMPT
-
-
-def test_autopilot_snapshot_never_requests_research():
-    """AutoPilot builds its snapshot with with_context=False, which skips research."""
-    import inspect
-    import api.main as m
-    assert "with_context=False" in inspect.getsource(m.start_auto_session)

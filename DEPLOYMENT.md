@@ -15,7 +15,7 @@ Lightsail instance, next to the property app.
 | Code | `~/stockfinder` on the server; secrets in `~/stockfinder/deploy/lightsail/.env` |
 | Database | SQLite in the Docker volume `stockfinder_data` (`/data/stockfinder.db`) |
 | Memory cap | 700 MB (`mem_limit`), so lease-manager always keeps its share |
-| Runs | 24/7 (no start/stop schedule); AutoPilot paper autostart is on |
+| Runs | 24/7 (no start/stop schedule) |
 
 **Deploy** (from the laptop, outside 09:15–16:10 ET when possible):
 
@@ -48,13 +48,10 @@ That Caddyfile is deployed from the lease-manager repo
 (`internal-tools/lease-manager/deploy/Caddyfile`), so the block must be
 committed there too, or the next lease-manager deploy removes it.
 
-**Analytics data and nightly backup** (see `api/analytics.py`)
+**Daily job and nightly backup** (see `api/analytics.py`)
 
-- Recorded during the day in the same SQLite database: `scan_round` (every
-  Daily Picks scan), `position_mark` (open positions, once a minute).
-- 20 minutes after each close the app fills `pick_outcome` (what every
-  entered or skipped setup did next, from Tradier 1-minute bars) and
-  `daily_summary`, then uploads a gzip copy of the database to
+- 20 minutes after each close the app records the Trade Research account value,
+  then uploads a gzip copy of the database to
   `s3://stockfinder-backups-664418979724/stockfinder/daily/<date>.db.gz`.
 - The bucket is private, encrypted and versioned (overwritten copies kept 30
   days). The server's IAM user `stockfinder-backup` may only upload there.
@@ -128,58 +125,6 @@ aws ec2 start-instances --instance-ids i-07a6434db14d346ac --region us-east-1
 aws ec2 stop-instances  --instance-ids i-07a6434db14d346ac --region us-east-1
 ```
 
-## AutoPilot Paper Trading (Daily Picks)
-
-AutoPilot runs inside the API process, so it trades only while the server and
-the app are up. On the Lightsail server it runs 24/7.
-
-**Keys in the server `.env`** (Lightsail: `~/stockfinder/deploy/lightsail/.env`)
-
-| Variable | Needed for |
-|---|---|
-| `TRADIER_API_KEY` | Live quotes, market-wide discovery, exchange calendar |
-| `ALPACA_API_KEY`, `ALPACA_API_SECRET` | Market-wide screener (movers, most-actives) |
-| `FINNHUB_API_KEY` | Headlines |
-| `ANTHROPIC_API_KEY` | AI research notes on Daily Picks (optional) |
-| `SEC_USER_AGENT` | SEC filings, e.g. `"stock-finder you@example.com"` (optional) |
-
-**Daily auto-start (no one needs to press Start)**
-
-```bash
-AUTOPILOT_AUTOSTART=true        # off unless set
-AUTOPILOT_AUTOSTART_TIME=09:15  # ET; default 09:15
-AUTOPILOT_RISK_DOLLARS=50       # $ risked per trade
-AUTOPILOT_MAX_PRICE=150
-```
-
-On each trading day it starts a Daily Picks **paper** session at 09:15 ET and
-stops it with a flatten 10 minutes after the close. Holidays are skipped, and
-on early-close days it flattens 5 minutes before the early close. It never
-starts a live session. If you stop the session by hand it stays stopped for
-the rest of the day. A session you start by hand is never stopped by the
-schedule. To skip a stretch of days, set `AUTOPILOT_AUTOSTART=false` and restart.
-
-**Safeguards (defaults)**
-
-| Variable | Default | Effect |
-|---|---|---|
-| `AUTOPILOT_MIN_PRICE` | 5 | No entries under this price. Can only be raised above $5, never lowered. |
-| `AUTOPILOT_PICKS_ALLOW_SHORTS` | false | Short setups are skipped. |
-| `AUTOPILOT_PICKS_MAX_PER_SECTOR` | 2 | Max open/pending positions per sector (0 = no limit). |
-| `AUTOPILOT_PICKS_ALLOW_LIVE` | false | Daily Picks can't trade real money. Leave off until the paper report meets the bar. |
-| `PICK_RESEARCH_MAX_CALLS` | 200 | Daily cap on AI research notes. |
-
-**Rules for a paper-trading server**
-
-- Run exactly one API worker (`--workers 1`, as the service already does).
-  Each worker would run its own AutoPilot.
-- Deploy outside 09:15–16:10 ET when possible. A restart mid-session is
-  handled (open positions are restored and the schedule restarts the
-  session), but it interrupts trading for a minute.
-- Check results in the UI: AutoPilot → **Daily Picks Paper Results**
-  (or `GET /auto/paper-report`). Keep paper trading until it reports
-  100+ trades over 30+ trading days.
-
 ## Monthly Cost Estimate
 
 | Resource | Detail | $/month |
@@ -201,7 +146,6 @@ Always-on (24/7) would be ~$22/month. Elastic IP is free while instance is runni
 ├── api/                  ← FastAPI backend
 │   ├── main.py
 │   ├── auth.py
-│   ├── autotrader.py
 │   ├── database.py
 │   └── ...
 ├── ui/

@@ -438,7 +438,7 @@ def setup_state(bars: pd.DataFrame, atr: float) -> dict:
     return best
 
 
-# ── Trade plan (one builder for the UI and AutoPilot) ────────────────────────
+# ── Trade plan (one builder for the UI) ────────────────────────
 
 MAX_CHASE_ATR = 0.10    # don't enter more than this far past the planned entry
 

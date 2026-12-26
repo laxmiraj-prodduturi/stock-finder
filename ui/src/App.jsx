@@ -6,7 +6,6 @@ import Portfolio from './components/Portfolio'
 import Screener from './components/Screener'
 import WatchlistScreener from './components/WatchlistScreener'
 import Orders from './components/Orders'
-import AutoPilot from './components/AutoPilot'
 import DailyPicks from './components/DailyPicks'
 import Top50 from './components/Top50'
 import TradeResearch from './components/TradeResearch'
@@ -15,6 +14,8 @@ import WeeklyPicks from './components/WeeklyPicks'
 import Sidebar, { PAGE_IDS } from './components/Sidebar'
 import Overview from './components/Overview'
 import ResearchRadar from './components/ResearchRadar'
+import Backtests from './components/Backtests'
+import BuyTheDip from './components/BuyTheDip'
 import { PageHeader } from './ui/kit'
 import './ui/kit.css'
 import Login from './components/Login'
@@ -63,10 +64,8 @@ function useOverview(user) {
 
 function strategyStatus(o) {
   if (!o) return {}
-  const standDown = o.market?.stand_down
   const latest = o.accounts?.weekly?.latest
   return {
-    autopilot: standDown ? 'warn' : 'good',
     research: o.accounts?.trade_research?.started ? 'good' : 'neutral',
     weekly: !latest ? 'neutral' : latest.stand_down ? 'warn' : 'good',
   }
@@ -249,9 +248,6 @@ export default function App() {
           {activePage === 'overview' && (
             <Overview data={overview.data} error={overview.error} onNavigate={setActivePage} />
           )}
-          {activePage === 'autopilot' && (
-            <AutoPilot />
-          )}
           {activePage === 'picks' && (
             <DailyPicks />
           )}
@@ -260,6 +256,12 @@ export default function App() {
           )}
           {activePage === 'research' && (
             <TradeResearch />
+          )}
+          {activePage === 'dip' && (
+            <BuyTheDip />
+          )}
+          {activePage === 'backtests' && (
+            <Backtests />
           )}
           {activePage === 'radar' && (
             <ResearchRadar />

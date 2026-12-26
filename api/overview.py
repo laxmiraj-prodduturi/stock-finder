@@ -1,7 +1,7 @@
 """
-The Overview page (GET /overview): the three paper accounts side by side, the market, recent
+The Overview page (GET /overview): the paper accounts side by side, the market, recent
 trades, what runs next, and system health, in one call. Built from the same sources as the other
-pages (performance, paper_report, weekly), so the numbers always agree with them.
+pages (performance, weekly), so the numbers always agree with them.
 
 Each part is computed independently: one that fails comes back as {"error": ...} and the
 rest of the page still loads.
@@ -62,13 +62,9 @@ def accounts() -> dict:
     from api import performance
     from api.weekly import paper as weekly_paper, store as weekly_store
     perf = performance.build()
-    ap, tr = perf.get("autopilot") or {}, perf.get("trade_research") or {}
-    apt, trt = ap.get("totals") or {}, tr.get("totals") or {}
+    tr = perf.get("trade_research") or {}
+    trt = tr.get("totals") or {}
     out = {
-        "autopilot": {"start_cash": ap.get("start_cash"), "value": round((ap.get("start_cash") or 0) + (apt.get("pnl") or 0), 2),
-                      "pnl": apt.get("pnl"), "return_pct": apt.get("return_pct"), "trades": apt.get("trades"),
-                      "win_rate": apt.get("win_rate"), "avg_r": apt.get("avg_r"), "verdict": ap.get("verdict"),
-                      "verdict_detail": ap.get("verdict_detail"), "error": ap.get("error")},
         "trade_research": {"started": tr.get("started"), "start_cash": tr.get("start_cash"), "value": trt.get("value"),
                            "pnl": trt.get("pnl"), "return_pct": trt.get("return_pct"),
                            "spy_return_pct": trt.get("spy_return_pct"), "vs_spy_pts": trt.get("vs_spy_pts"),
@@ -94,12 +90,8 @@ def accounts() -> dict:
 
 def recent_trades(limit: int = 8) -> List[dict]:
     """Closed trades from every account, newest first."""
-    from api import paper_report
     from api.weekly import paper as weekly_paper
     rows = []
-    for t in (paper_report.build(weeks=4).get("recent_trades") or []):
-        rows.append({"account": "AutoPilot", "symbol": t["symbol"], "at": t["exited_at"], "reason": t["reason"],
-                     "pnl": t["pnl"], "r": t.get("r")})
     if weekly_paper.enabled():
         for t in weekly_paper.summary(limit=40)["trades"]:
             if t["status"] == "closed":
@@ -126,13 +118,9 @@ def recent_trades(limit: int = 8) -> List[dict]:
 
 
 def schedule() -> List[dict]:
-    from api import autopilot_schedule
     from api.trade_research import service as tr_service
     from api.weekly import router as weekly_router, service as weekly_service
     out = []
-    if autopilot_schedule.enabled():
-        out.append({"when": f"Trading days {autopilot_schedule.start_time().strftime('%-H:%M')} ET",
-                    "what": "AutoPilot starts its paper session"})
     if tr_service.auto_enabled():
         out.append({"when": "Trading days 10:00 ET", "what": "Trade Research daily paper run"})
     out.append({"when": weekly_service.schedule_label().replace("every ", ""),

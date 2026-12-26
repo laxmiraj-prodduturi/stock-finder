@@ -18,7 +18,8 @@ services:
     environment:
       APP_ENV: production            # secure session cookie
       MYSQL_URL: sqlite:////data/stockfinder.db
-      AUTOPILOT_AUTOSTART: "true"    # daily paper session, see api/autopilot_schedule.py
+      DIP_PAPER: "true"              # $50k buy-the-dip paper account, see api/dip_paper.py
+      SELLOFF_ALERTS: "true"         # email on unusual falls, see api/selloff.py
     volumes:
       - data:/data
     # Leaves room for lease-manager on a 2 GB server.

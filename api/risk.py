@@ -89,7 +89,7 @@ def current_position_quantity(portfolio_payload: dict, symbol: str) -> float:
 
 
 # Journal event types that represent a newly submitted entry order, whether placed
-# manually (/orders) or by AutoPilot. Daily trade limits and cooldowns count both.
+# manually (/orders) or in past AutoPilot sessions. Daily trade limits and cooldowns count both.
 ENTRY_EVENT_TYPES = ("submit_order", "auto_entry_order")
 
 
@@ -109,7 +109,7 @@ def validate_order(
     """Validate an order against risk limits.
 
     held_positions: open positions that have no working order at the broker
-    (e.g. AutoPilot positions protected by a software trailing stop). They
+    (e.g. positions protected by a software stop). They
     count toward max_concurrent_trades alongside open orders.
 
     held_symbols: symbols of open positions, used instead of held_positions.

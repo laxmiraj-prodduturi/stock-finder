@@ -90,8 +90,8 @@ FIXED = {
     "WEEKLY_RESEARCH_ENABLED": "true", "WEEKLY_MODEL": model, "WEEKLY_PAPER": "false",
     "RADAR_ENABLED": "true",   # the always-on research radar (api/radar)
     "WEEKLY_PUSH_URL": push_url, "WEEKLY_PUSH_TOKEN": src.get("WEEKLY_IMPORT_TOKEN") or "",
-    # nothing else runs here: no AutoPilot, no Trade Research, no Claude, no backups
-    "AUTOPILOT_AUTOSTART": "false", "TRADE_RESEARCH_AUTO": "false", "TRADE_RESEARCH_ENABLED": "false",
+    # nothing else runs here: no Trade Research, no Claude, no backups
+    "TRADE_RESEARCH_AUTO": "false", "TRADE_RESEARCH_ENABLED": "false",
     "PICK_RESEARCH_ENABLED": "false", "TOP50_AI_ENABLED": "false", "TOP50_SCHEDULE": "false",
     "TOP50_LABELS_DAILY": "false", "ANALYTICS_DAILY": "false",
 }

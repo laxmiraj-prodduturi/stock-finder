@@ -5,7 +5,7 @@ For each pick, Claude Haiku 5.5 reads the pick's headlines and SEC filings and
 returns a short structured note: why the stock is moving, what kind of
 catalyst it is, whether a filing or a company-specific headline confirms it,
 and factual risk flags (an offering, a pending merger, ...). The note is shown
-on the Daily Picks page. Nothing here is read by AutoPilot, ranking or plans.
+on the Daily Picks page. Nothing here is read by ranking or plans.
 
 Cost control
 - One call per stock per day, repeated only when its sources change.

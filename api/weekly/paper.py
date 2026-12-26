@@ -1,6 +1,6 @@
 """
 Paper trading for Weekly Picks on the trading server: its own $25,000 account
-(WEEKLY_PAPER_START_CASH), separate from AutoPilot and Trade Research.
+(WEEKLY_PAPER_START_CASH), separate from Trade Research.
 
 When a week's picks arrive (open_week), each becomes a pending limit buy sized in code
 (plan.size_picks). Every 5 minutes while the market is open (check), using live Tradier quotes:

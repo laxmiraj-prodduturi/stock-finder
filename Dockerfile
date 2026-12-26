@@ -19,5 +19,5 @@ USER stockfinder
 VOLUME /data
 EXPOSE 8000
 
-# One worker only: each worker would run its own AutoPilot.
+# One worker only: each worker would run its own copy of the scheduled jobs.
 CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "*"]

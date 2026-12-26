@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
-// Two separate $25,000 paper accounts, side by side. Data: GET /performance (api/performance.py).
+// The $25,000 Trade Research paper account against SPY. Data: GET /performance (api/performance.py).
 
 const box = {
   background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius)',
@@ -13,7 +13,6 @@ const td = { padding: '6px 8px', borderBottom: '1px solid rgba(255,255,255,0.04)
 
 // Validated categorical slots for the dark surface (dataviz palette, slots 1–3, all-pairs pass)
 const SERIES = {
-  autopilot: { name: 'AutoPilot', color: '#3987e5' },
   research: { name: 'Trade Research', color: '#d95926' },
   spy: { name: 'SPY (same period as Trade Research)', short: 'SPY', color: '#199e70', dash: '5 4' },
 }
@@ -41,34 +40,6 @@ function Swatch({ s }) {
     <svg width="18" height="10" aria-hidden="true" style={{ flex: 'none' }}>
       <line x1="1" y1="5" x2="17" y2="5" stroke={s.color} strokeWidth="2" strokeDasharray={s.dash} strokeLinecap="round" />
     </svg>
-  )
-}
-
-function AutoPilotCard({ ap }) {
-  if (ap?.error) return <div style={box}>AutoPilot: {ap.error}</div>
-  const t = ap.totals
-  const verdictColor = { meets_bar: 'var(--green)', below_bar: 'var(--red)' }[ap.verdict] || 'var(--yellow)'
-  return (
-    <div style={{ ...box, flex: '1 1 360px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-        <Swatch s={SERIES.autopilot} /><span style={{ fontWeight: 700, color: '#fff' }}>AutoPilot</span>
-        <span style={{ fontSize: 12, color: 'var(--muted)' }}>Daily Picks day trading · $25,000 paper</span>
-      </div>
-      <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 12 }}>{ap.note}</div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px 22px', marginBottom: 12 }}>
-        <Stat label="Value" value={usd(ap.start_cash + t.pnl)} />
-        <Stat label="P&L" value={signedUsd(t.pnl)} color={tone(t.pnl)} sub={signedPct(t.return_pct)} />
-        <Stat label="Max drawdown" value={usd(t.max_drawdown?.usd)} sub={signedPct(t.max_drawdown?.pct)} />
-        <Stat label="Trades" value={t.trades} sub={`${t.wins} won · ${t.losses} lost · ${t.trading_days} days`} />
-        <Stat label="Avg per trade" value={num(t.avg_r) ? `${t.avg_r > 0 ? '+' : ''}${t.avg_r.toFixed(2)}R` : 'N/A'}
-              sub={num(t.avg_r_stderr) ? `±${t.avg_r_stderr.toFixed(2)}R luck band` : 'R = P&L ÷ $ risked'} />
-      </div>
-      {ap.verdict_detail && (
-        <div style={{ fontSize: 13, borderLeft: `3px solid ${verdictColor}`, paddingLeft: 10 }}>
-          <strong style={{ color: '#fff' }}>Go-live test: </strong>{ap.verdict_detail}
-        </div>
-      )}
-    </div>
   )
 }
 
@@ -109,9 +80,6 @@ function ResearchCard({ tr }) {
 
 function buildSeries(data) {
   const out = []
-  const ap = data.autopilot?.days || []
-  if (ap.length) out.push({ key: 'autopilot', ...SERIES.autopilot,
-    points: ap.map(d => ({ date: d.date, v: (d.value / data.autopilot.start_cash - 1) * 100, usd: d.value })) })
   const tr = data.trade_research?.started ? data.trade_research.days : []
   const lastPerDate = rows => Object.values(Object.fromEntries(rows.map(r => [r.date, r])))
   if (tr.length) {
@@ -158,7 +126,7 @@ function ReturnChart({ data }) {
   return (
     <div style={{ position: 'relative' }}>
       <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" style={{ display: 'block', overflow: 'visible' }}
-           aria-label="Return since start, percent, for AutoPilot, Trade Research and SPY"
+           aria-label="Return since start, percent, for Trade Research and SPY"
            onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
         {ticks.map((t, k) => (
           <g key={k}>
@@ -220,26 +188,9 @@ function ReturnChart({ data }) {
 }
 
 function DailyTables({ data }) {
-  const ap = [...(data.autopilot?.days || [])].reverse()
   const tr = data.trade_research?.started ? [...data.trade_research.days].reverse() : []
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
-      <div style={{ flex: '1 1 360px', overflowX: 'auto' }}>
-        <div style={{ fontWeight: 600, color: '#fff', margin: '4px 0 6px' }}>AutoPilot by day</div>
-        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-          <thead><tr>{['Date', 'Trades', 'W / L', 'P&L', 'R', 'Value'].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
-          <tbody>
-            {ap.map(d => (
-              <tr key={d.date}>
-                <td style={td}>{d.date}</td><td style={td}>{d.trades}</td><td style={td}>{d.wins} / {d.losses}</td>
-                <td style={{ ...td, color: tone(d.pnl) }}>{signedUsd(d.pnl)}</td>
-                <td style={td}>{num(d.total_r) ? d.total_r.toFixed(2) : 'N/A'}</td><td style={td}>{usd(d.value)}</td>
-              </tr>
-            ))}
-            {!ap.length && <tr><td style={td} colSpan={6}>No days yet.</td></tr>}
-          </tbody>
-        </table>
-      </div>
       <div style={{ flex: '1 1 360px', overflowX: 'auto' }}>
         <div style={{ fontWeight: 600, color: '#fff', margin: '4px 0 6px' }}>Trade Research by day</div>
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -285,15 +236,14 @@ export default function Performance() {
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, marginBottom: 12, flexWrap: 'wrap' }}>
         <h2 style={{ margin: 0, color: '#fff', fontSize: 20 }}>Performance</h2>
         <span style={{ fontSize: 13, color: 'var(--muted)' }}>
-          Two separate $25,000 paper accounts. No real money. Updated {new Date(data.generated_at).toLocaleTimeString()}.
+          A $25,000 paper account. No real money. Updated {new Date(data.generated_at).toLocaleTimeString()}.
         </span>
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
-        <AutoPilotCard ap={data.autopilot} />
         <ResearchCard tr={data.trade_research} />
       </div>
       <div style={box}>
-        <div style={{ fontWeight: 700, color: '#fff', marginBottom: 10 }}>Return since each account started</div>
+        <div style={{ fontWeight: 700, color: '#fff', marginBottom: 10 }}>Return since the account started</div>
         <ReturnChart data={data} />
       </div>
       {!ai.error && (

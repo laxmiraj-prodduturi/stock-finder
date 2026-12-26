@@ -660,7 +660,7 @@ export default function DailyPicks() {
               })}
             </div>
             <button onClick={copySymbols} className="ap-btn" style={{ fontSize: 13, padding: '7px 14px' }}>
-              {copied ? '✓ Copied!' : '📋 Copy to AutoPilot'}
+              {copied ? '✓ Copied!' : '📋 Copy symbols'}
             </button>
           </div>
 

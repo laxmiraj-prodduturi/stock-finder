@@ -530,7 +530,7 @@ class Scanner:
         if rvol >= 3.0:
             score += 30
             reasons.append(f"RVOL {rvol:.1f}x confirms heavy participation")
-        # The middle tier must sit above 1.0x: AutoPilot sets min_rvol=0.5, and using
+        # The middle tier must sit above 1.0x: a caller may set min_rvol=0.5, and using
         # it directly here gave below-average volume 20 points (and made the 1.0x
         # tier unreachable).
         elif rvol >= max(config.gates.min_rvol, 1.5):

@@ -19,6 +19,8 @@ import logging
 from datetime import date, timedelta
 from typing import Dict, List, Optional
 
+import pandas as pd
+
 logger = logging.getLogger(__name__)
 
 
@@ -95,10 +97,14 @@ def week_bars(symbols: List[str], first: str, last: str) -> Dict[str, List[dict]
     end = date.fromisoformat(last) + timedelta(days=1)
     data = yf.download(sorted(set(symbols)), start=start.isoformat(), end=end.isoformat(), interval="1d",
                        auto_adjust=False, group_by="ticker", threads=True, progress=False)
+    multi = isinstance(getattr(data, "columns", None), pd.MultiIndex)
     for sym in set(symbols):
         try:
-            df = data[sym] if len(set(symbols)) > 1 else data
+            # group_by="ticker" gives (ticker, field) columns even for a single symbol
+            df = data[sym] if multi else data
         except KeyError:
+            continue
+        if df is None or df.empty or "Close" not in df.columns:
             continue
         rows = []
         for ts, row in df.dropna(subset=["Close"]).iterrows():

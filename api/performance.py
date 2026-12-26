@@ -1,17 +1,8 @@
 """
-Performance of the two paper accounts, side by side (GET /performance).
-
-Each feature has its own $25,000 of paper money; nothing is shared:
-
-  AutoPilot       Daily Picks day trading. Its simulated broker starts every session
-                  with $25,000 and is flat at the close, so the account view here is
-                  $25,000 plus the cumulative realized P&L (from daily_summary).
-                  Trade quality (R per trade, win rate, go-live verdict) comes from
-                  paper_report, so both pages use one definition.
-  Trade Research  Buys from the Top 50, held. One account for the whole test period.
-                  Its value is recorded once a day after the close (trade_paper_daily,
-                  written by analytics.run_daily) and compared with holding SPY over
-                  the same dates.
+Performance of the Trade Research paper account (GET /performance): buys from the Top 50,
+held, one $25,000 account for the whole test period. Its value is recorded once a day after
+the close (trade_paper_daily, written by analytics.run_daily) and compared with holding SPY
+over the same dates.
 
 Claude spend is reported next to the results, so returns can be judged net of it.
 """
@@ -27,8 +18,7 @@ from sqlalchemy import Column, DateTime, Float, Integer, String, Text, select
 from sqlalchemy.orm import Session
 
 from api import database
-from api.database import Base, DailySummary
-from api.paper_broker import DEFAULT_STARTING_CASH as AUTOPILOT_START_CASH
+from api.database import Base
 
 logger = logging.getLogger(__name__)
 
@@ -104,45 +94,6 @@ def max_drawdown(values: List[float]) -> Dict[str, Optional[float]]:
     return {"usd": round(worst, 2), "pct": round(worst_pct, 2)}
 
 
-def _autopilot() -> dict:
-    from api import paper_report
-    with Session(database.engine) as s:
-        rows = s.scalars(select(DailySummary).order_by(DailySummary.trade_date)).all()
-    days, cum = [], 0.0
-    for r in rows:
-        pnl = float(r.realized_pnl or 0)
-        cum += pnl
-        days.append({"date": r.trade_date, "pnl": round(pnl, 2), "cum_pnl": round(cum, 2),
-                     "value": round(AUTOPILOT_START_CASH + cum, 2), "trades": r.trades or 0,
-                     "wins": r.wins or 0, "losses": r.losses or 0,
-                     "total_r": float(r.total_r) if r.total_r is not None else None})
-    report = paper_report.build(weeks=52)
-    overall = report.get("overall") or {}
-    traded = [d for d in days if d["trades"]]
-    return {
-        "start_cash": AUTOPILOT_START_CASH,
-        "note": "Day trading, flat every night: value = $25,000 + all realized P&L so far.",
-        "days": days,
-        "totals": {
-            "trading_days": len(days),
-            "trades": sum(d["trades"] for d in days),
-            "wins": sum(d["wins"] for d in days),
-            "losses": sum(d["losses"] for d in days),
-            "pnl": round(cum, 2),
-            "return_pct": round(cum / AUTOPILOT_START_CASH * 100, 2),
-            "max_drawdown": max_drawdown([AUTOPILOT_START_CASH] + [d["value"] for d in days]),
-            "best_day": max(traded, key=lambda d: d["pnl"]) if traded else None,
-            "worst_day": min(traded, key=lambda d: d["pnl"]) if traded else None,
-            "win_rate": overall.get("win_rate"),
-            "avg_r": overall.get("avg_r"),
-            "avg_r_after_costs": overall.get("avg_r_after_costs"),
-            "avg_r_stderr": overall.get("avg_r_stderr"),
-        },
-        "verdict": report.get("verdict"),
-        "verdict_detail": report.get("verdict_detail"),
-    }
-
-
 def _trade_research(now: Optional[datetime] = None) -> dict:
     if not _paper_started():
         return {"started": False, "start_cash": None, "days": [], "totals": {},
@@ -209,7 +160,7 @@ def _ai_cost() -> dict:
 
 def build(now: Optional[datetime] = None) -> dict:
     out: dict = {"generated_at": (now or datetime.now(timezone.utc)).astimezone(ET).isoformat(timespec="seconds")}
-    for key, fn in (("autopilot", _autopilot), ("trade_research", lambda: _trade_research(now)),
+    for key, fn in (("trade_research", lambda: _trade_research(now)),
                     ("ai_cost", _ai_cost)):
         try:
             out[key] = fn()

@@ -26,15 +26,13 @@ from pydantic import BaseModel, Field
 
 from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
-from api import (analytics, autopilot_schedule, daily_picks, market_calendar, overview, paper_report, performance,
-                 picks_service, universe)
+from api import analytics, dip_paper, daily_picks, market_calendar, overview, performance, picks_service, selloff, universe
 from api.top50 import labels as top50_labels, router as top50_router, service as top50_service, store as top50_store
 from api.trade_research import paper as trade_paper, router as trade_research_router, store as trade_research_store
 from api.weekly import paper as weekly_paper, router as weekly_router, service as weekly_service, store as weekly_store
 from api.radar import router as radar_router, store as radar_store, watch as radar_watch
+from api import backtest as backtest_api
 from api.alpaca import AlpacaData
-from api.autotrader import AutoTrader
-from api.paper_broker import DEFAULT_STARTING_CASH, PaperBroker
 from api.database import (
     init_db,
     watchlist_list, watchlist_add, watchlist_remove, watchlist_clear,
@@ -58,9 +56,6 @@ from stock_finder.providers import (
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
-
-# Global AutoTrader singleton — created and started via POST /auto/session/start
-_autotrader: AutoTrader | None = None
 
 # Auto-select market data provider
 _tradier_key = os.environ.get("TRADIER_API_KEY")
@@ -91,16 +86,20 @@ async def lifespan(app: FastAPI):
     init_db()
     if _tradier_key:  # holidays and early closes for session detection
         market_calendar.configure(TradierMarketProvider(api_key=_tradier_key)._get)
-    scheduler = None
-    if autopilot_schedule.enabled():
-        scheduler = asyncio.create_task(_autopilot_schedule_loop())
-        logger.info("AutoPilot daily paper schedule is on (starts %s ET on trading days)",
-                    autopilot_schedule.start_time().strftime("%H:%M"))
     daily_job = None
     if _tradier_key and os.environ.get("ANALYTICS_DAILY", "true").strip().lower() not in {"0", "false", "no"}:
         daily_job = asyncio.create_task(_analytics_daily_loop())
-        logger.info("Analytics: daily outcomes + S3 backup run 20 min after each close (bucket: %s)",
+        logger.info("Daily job: Trade Research value + S3 backup run 20 min after each close (bucket: %s)",
                     os.environ.get("BACKUP_S3_BUCKET") or "not set, backup skipped")
+    selloff_job = None
+    if selloff.enabled() and _tradier_key:
+        selloff_job = asyncio.create_task(selloff.loop())
+        logger.info("Sell-off alerts: checking every %d minutes in market hours", selloff.CHECK_EVERY // 60)
+    dip_paper.init()
+    dip_job = None
+    if dip_paper.enabled() and _tradier_key:
+        dip_job = asyncio.create_task(dip_paper.loop())
+        logger.info("Buy the Dip paper account: runs each trading day after 10:00 ET")
     top50_store.init()
     top50_labels.init()
     trade_research_store.init()
@@ -108,6 +107,7 @@ async def lifespan(app: FastAPI):
     performance.init()
     weekly_store.init()
     radar_store.init()
+    backtest_api.init()
     top50_job = None
     if top50_service.schedule_enabled():
         top50_job = asyncio.create_task(top50_router.daily_loop())
@@ -130,7 +130,7 @@ async def lifespan(app: FastAPI):
         weekly_watch_job = asyncio.create_task(weekly_router.watch_loop())
         logger.info("Weekly Picks: receiving picks at %s and paper trading them", weekly_router.IMPORT_PATH)
     yield
-    for task in (scheduler, daily_job, top50_job, top50_labels_job, trade_paper_job, trade_auto_job,
+    for task in (daily_job, selloff_job, dip_job, top50_job, top50_labels_job, trade_paper_job, trade_auto_job,
                  weekly_research_job, weekly_paper_job, weekly_watch_job, radar_watch_job, radar_worker_job):
         if task:
             task.cancel()
@@ -140,6 +140,8 @@ app.include_router(top50_router.router)
 app.include_router(trade_research_router.router)
 app.include_router(weekly_router.router)
 app.include_router(radar_router.router)
+app.include_router(backtest_api.router)
+app.include_router(dip_paper.router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -174,7 +176,8 @@ async def auth_middleware(request: Request, call_next):
     if request.url.path in _PUBLIC_PATHS or _is_ui_path(request.url.path):
         return await call_next(request)
     # The research machine posts its picks with a shared token instead of a login session
-    if (request.url.path == weekly_router.IMPORT_PATH or request.url.path in radar_router.TOKEN_PATHS) \
+    if (request.url.path == weekly_router.IMPORT_PATH or request.url.path in radar_router.TOKEN_PATHS
+            or request.url.path in backtest_api.TOKEN_PATHS) \
             and weekly_router.import_token_ok(request):
         return await call_next(request)
     token = request.cookies.get("session_token")
@@ -935,172 +938,8 @@ async def stream_scan(
     )
 
 
-# ── AutoTrader session endpoints ──────────────────────────────────────────────
-
-class AutoSessionStartRequest(BaseModel):
-    symbols: list[str] | None = None
-    scan_interval: int = Field(default=30, ge=10, le=300)
-    monitor_interval: int = Field(default=10, ge=5, le=60)
-    quantity: int = Field(default=100, ge=1, le=1000)
-    min_scalp_score: float = Field(default=70.0, ge=50.0, le=100.0)
-    session_start: str = Field(default="09:30", pattern=r"^\d{2}:\d{2}$")
-    session_end: str = Field(default="15:55", pattern=r"^\d{2}:\d{2}$")
-    paper_mode: bool = True
-    min_rvol: float = Field(default=0.5, ge=0.1, le=5.0)
-    min_atr: float = Field(default=1.0, ge=0.1, le=20.0)
-    trail_amount: float = Field(default=0.40, ge=0.05, le=5.0)
-    lunch_pause: bool = False
-    loss_cooldown_minutes: int = Field(default=10, ge=0, le=120)
-    # "daily_picks": trade detected setups from the Daily Picks snapshot (same
-    # data and rules as the page); paper-only unless explicitly allowed.
-    strategy: Literal["scalp", "daily_picks"] = "scalp"
-    risk_dollars: float = Field(default=50.0, ge=1.0, le=5_000.0)
-    max_price: float = Field(default=150.0, ge=1.0)
-    last_entry: str = Field(default="15:00", pattern=r"^\d{2}:\d{2}$")
-
-
-class AutoSessionStopRequest(BaseModel):
-    flatten: bool = True
-
-
-@app.post("/auto/session/start")
-async def start_auto_session(request: AutoSessionStartRequest):
-    """Start the automated trading session with trailing stop exits."""
-    global _autotrader
-    if _autotrader is not None and _autotrader._running:
-        raise HTTPException(status_code=409, detail="AutoTrader session is already running")
-
-    profit_target, stop_loss = load_trade_targets()
-
-    cfg = load_risk_config()
-    picks_mode = request.strategy == "daily_picks"
-    if picks_mode and not request.paper_mode and os.environ.get(
-            "AUTOPILOT_PICKS_ALLOW_LIVE", "").lower() not in {"1", "true", "yes"}:
-        raise HTTPException(
-            status_code=403,
-            detail=("The daily_picks strategy is paper-only: its setups have not shown an edge in "
-                    "backtests. Set AUTOPILOT_PICKS_ALLOW_LIVE=true only after forward/paper "
-                    "validation."),
-        )
-    # daily_picks discovers its own universe; the symbol list is only for scalp
-    symbols = request.symbols or cfg.allowed_symbols or (["DAILY_PICKS"] if picks_mode else [])
-    if not symbols:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "No symbols configured. Either pass symbols[] in the request body "
-                "or set RISK_ALLOWED_SYMBOLS env var."
-            ),
-        )
-    symbols = [normalize_ticker(s) for s in symbols if s.strip()]
-
-    try:
-        start_time = time.fromisoformat(request.session_start)
-        end_time = time.fromisoformat(request.session_end)
-        last_entry = time.fromisoformat(request.last_entry)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid session time: {exc}")
-
-    picks_snapshot = None
-    if picks_mode:
-        def picks_snapshot():
-            # Exactly what /picks/daily computes, minus news/SEC context
-            # (context doesn't affect selection or orders)
-            return picks_service.build_snapshot(
-                market=_market_provider(), alpaca=_alpaca(), max_price=request.max_price,
-                risk_dollars=request.risk_dollars, with_context=False,
-            )
-
-    if request.paper_mode:
-        broker = PaperBroker(starting_cash=DEFAULT_STARTING_CASH)
-        logger.info("AutoTrader starting in PAPER mode — no real orders will be placed")
-    else:
-        if os.environ.get("ENABLE_LIVE_AUTOTRADER", "").lower() not in {"1", "true", "yes"}:
-            raise HTTPException(
-                status_code=403,
-                detail=(
-                    "Live AutoTrader is disabled. Set ENABLE_LIVE_AUTOTRADER=true "
-                    "only after paper validation and risk controls are configured."
-                ),
-            )
-        try:
-            broker = _trading_provider()
-        except HTTPException:
-            raise
-
-    _autotrader = AutoTrader(
-        scanner=Scanner(
-            market_provider=_market_provider(),
-            news_provider=YFinanceNewsProvider(),
-        ),
-        market_provider=_market_provider(),
-        trading_provider=broker,
-        symbols=symbols,
-        # The picks snapshot is heavier than a scalp scan; refresh at most once a minute
-        scan_interval=max(request.scan_interval, 60) if picks_mode else request.scan_interval,
-        monitor_interval=request.monitor_interval,
-        quantity=request.quantity,
-        min_scalp_score=request.min_scalp_score,
-        profit_target=profit_target,
-        stop_loss=stop_loss,
-        session_start=start_time,
-        session_end=end_time,
-        paper_mode=request.paper_mode,
-        min_rvol=request.min_rvol,
-        min_atr=request.min_atr,
-        trail_amount=Decimal(str(request.trail_amount)),
-        lunch_pause=request.lunch_pause,
-        loss_cooldown_minutes=request.loss_cooldown_minutes,
-        strategy=request.strategy,
-        picks_snapshot=picks_snapshot,
-        last_entry_time=last_entry,
-    )
-    await _autotrader.start()
-    return _autotrader.status()
-
-
-_scheduled_trader = None   # the AutoTrader the schedule started, if any
-
-
-async def _autopilot_schedule_loop() -> None:
-    """See api/autopilot_schedule.py. Checks every 30 s; never raises."""
-    global _scheduled_trader
-    started_on = None
-    retry_after = None
-    while True:
-        try:
-            now = datetime.now(daily_picks.ET)
-            running = _autotrader is not None and _autotrader._running
-            ours = running and _autotrader is _scheduled_trader
-            action = autopilot_schedule.decide(
-                now, market_calendar.session_hours(now.date()),
-                running=running, ours_running=ours, started_on=started_on)
-            if action and action[0] == "start" and (retry_after is None or now >= retry_after):
-                try:
-                    await start_auto_session(AutoSessionStartRequest(**action[1]))
-                    _scheduled_trader = _autotrader
-                    started_on, retry_after = now.date(), None
-                    journal_add(event_type="auto_schedule", status="started", payload=action[1])
-                    logger.info("AutoPilot schedule: started the daily paper session %s", action[1])
-                except HTTPException as exc:
-                    if exc.status_code == 409:      # someone already started one
-                        started_on = now.date()
-                    else:
-                        retry_after = now + timedelta(minutes=5)
-                        logger.error("AutoPilot schedule: start refused (%s): %s", exc.status_code, exc.detail)
-            elif action and action[0] == "stop":
-                await stop_auto_session(AutoSessionStopRequest(flatten=True))
-                journal_add(event_type="auto_schedule", status="stopped", payload={})
-                logger.info("AutoPilot schedule: stopped the daily paper session")
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("AutoPilot schedule error")
-        await asyncio.sleep(30)
-
-
 async def _analytics_daily_loop() -> None:
-    """See api/analytics.py: pick outcomes, daily summary, S3 backup. Checks every 5 min; never raises."""
+    """See api/analytics.py: Trade Research value and S3 backup. Checks every 5 min; never raises."""
     done_on, attempts = None, 0
     while True:
         try:
@@ -1129,102 +968,15 @@ def get_overview():
 
 @app.get("/performance")
 def get_performance():
-    """Both $25,000 paper accounts side by side (AutoPilot, Trade Research), plus Claude spend."""
+    """The Trade Research paper account against SPY, plus Claude spend."""
     return performance.build()
-
-
-@app.get("/auto/paper-report")
-def get_paper_report(weeks: int = Query(default=12, ge=1, le=52)):
-    """Daily Picks paper results in R, weekly and overall, with the go-live verdict."""
-    return paper_report.build(weeks=weeks)
-
-
-@app.post("/auto/session/stop")
-async def stop_auto_session(request: AutoSessionStopRequest):
-    """Stop the automated trading session, optionally flattening all open positions."""
-    global _autotrader
-    if _autotrader is None or not _autotrader._running:
-        raise HTTPException(status_code=404, detail="No active AutoTrader session")
-    await _autotrader.stop(flatten=request.flatten)
-    return _autotrader.status()
-
-
-@app.get("/auto/session/status")
-def get_auto_session_status():
-    """Return current AutoTrader session state, active positions, and config."""
-    if _autotrader is None:
-        return {
-            "running": False,
-            "active_positions": 0,
-            "pending_entries": 0,
-            "message": "No session started. POST /auto/session/start to begin.",
-        }
-    return _autotrader.status()
-
-
-@app.get("/auto/positions")
-def get_auto_positions(status: str | None = None):
-    """List auto-traded positions, including execution/reconciliation states."""
-    valid = {
-        "entry_intent", "pending_fill", "cancel_pending", "protection_pending",
-        "active", "exit_pending", "closed", "cancelled", "failed", "attention",
-    }
-    if status and status not in valid:
-        raise HTTPException(status_code=400, detail=f"status must be one of: {valid}")
-    return {"positions": auto_position_list(status=status)}
-
-
-class ResolveAttentionRequest(BaseModel):
-    confirm: bool = False
-    note: str = Field(default="", max_length=500)
-
-
-@app.post("/auto/positions/{entry_order_id}/resolve")
-def resolve_attention_position(entry_order_id: str, request: ResolveAttentionRequest):
-    """Mark an 'attention' position as handled by a person at the broker.
-
-    AutoPilot halts new entries while any position needs attention, because the
-    outcome of an exit or protection order is unknown. Check the broker first
-    (is the position still held? is an exit order working?), fix it there, then
-    call this. It sends no orders; it only closes AutoPilot's record.
-    """
-    if not request.confirm:
-        raise HTTPException(status_code=400, detail="Set confirm=true after checking the position at the broker")
-    pos = next(
-        (p for p in auto_position_list(status="attention") if p.get("entry_order_id") == entry_order_id),
-        None,
-    )
-    if pos is None:
-        raise HTTPException(status_code=404, detail="No position in 'attention' with that entry order id")
-    auto_position_close(entry_order_id, reason="manual_resolved")
-    result = _autotrader.resolve_attention(entry_order_id) if _autotrader else {"execution_halted": False}
-    journal_add(
-        event_type="auto_attention_resolved", status="resolved", symbol=pos.get("symbol"),
-        order_id=entry_order_id, payload={"note": request.note},
-    )
-    return {"resolved": entry_order_id, "symbol": pos.get("symbol"), **result}
-
-
-@app.get("/paper/sessions")
-def list_paper_sessions(limit: int = Query(default=30, ge=1, le=100)):
-    """Return a list of all past paper trading sessions with P&L summary."""
-    return {"sessions": paper_session_list(limit=limit)}
-
-
-@app.get("/paper/sessions/{session_key}/trades")
-def get_paper_session_trades(session_key: str):
-    """Return all trades for a specific paper trading session."""
-    trades = paper_session_trades(session_key)
-    return {"session_key": session_key, "trades": trades, "count": len(trades)}
 
 
 # ── Daily Picks ───────────────────────────────────────────────────────────────
 
 # Tiered watchlist — priority order for intraday scalp selection
 # ── Daily Picks ───────────────────────────────────────────────────────────────
-# The whole pipeline lives in api/picks_service.py and is shared with
-# AutoPilot's "daily_picks" strategy, so the page and any order use the same
-# data and rules.
+# The whole pipeline lives in api/picks_service.py.
 _WATCHLIST_TIERS = picks_service.WATCHLIST_TIERS
 _TIER_LABELS = picks_service.TIER_LABELS
 

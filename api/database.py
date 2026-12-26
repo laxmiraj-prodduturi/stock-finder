@@ -109,7 +109,7 @@ class AutoPosition(Base):
 
 
 class PaperSession(Base):
-    """One row per AutoPilot paper trading session."""
+    """One row per paper session of the removed AutoPilot (kept as history)."""
     __tablename__ = "paper_session"
     id           = Column(Integer, primary_key=True, autoincrement=True)
     session_key  = Column(String(64), unique=True, nullable=False, index=True)
@@ -146,7 +146,7 @@ class PaperTrade(Base):
 # ── Long-term analytics (written by api/analytics.py) ─────────────────────────
 
 class ScanRound(Base):
-    """One AutoPilot Daily Picks scan, including rounds that found nothing."""
+    """One scan of the removed AutoPilot (kept as history)."""
     __tablename__ = "scan_round"
     id            = Column(Integer, primary_key=True, autoincrement=True)
     created_at    = Column(DateTime, default=datetime.utcnow, index=True)   # naive UTC
@@ -168,7 +168,7 @@ class ScanRound(Base):
 
 
 class PositionMark(Base):
-    """Price of an open AutoPilot position, about once a minute."""
+    """Position price marks of the removed AutoPilot (kept as history)."""
     __tablename__ = "position_mark"
     id             = Column(Integer, primary_key=True, autoincrement=True)
     created_at     = Column(DateTime, default=datetime.utcnow, index=True)  # naive UTC

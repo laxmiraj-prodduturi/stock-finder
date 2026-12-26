@@ -6,14 +6,15 @@ import { Badge, Dot, Icon } from '../ui/kit'
 export const GROUPS = [
   { label: null, items: [{ id: 'overview', label: 'Overview', icon: 'overview' }] },
   { label: 'Strategies', items: [
-    { id: 'autopilot', label: 'AutoPilot', meta: 'day', dot: true },
     { id: 'research', label: 'Trade Research', meta: 'hold', dot: true },
+    { id: 'dip', label: 'Buy the Dip', meta: 'dip' },
     { id: 'weekly', label: 'Weekly Picks', meta: 'swing', dot: true },
   ] },
   { label: 'Research', items: [
     { id: 'picks', label: 'Daily Picks' },
     { id: 'top50', label: 'Top 50', badge: 'top50' },
     { id: 'radar', label: 'Research radar', meta: 'live' },
+    { id: 'backtests', label: 'Backtests' },
   ] },
   { label: 'Tools', items: [
     { id: 'scanner', label: 'Scanner' },

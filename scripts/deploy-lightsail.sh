@@ -9,7 +9,7 @@
 # Ships the app files as they are on disk plus the freshly built ui/dist;
 # DEPLOYED_COMMIT on the server says "+dirty" if there were uncommitted edits.
 # Server secrets live in ~/stockfinder/deploy/lightsail/.env on the server.
-# Deploy outside 09:15-16:10 ET when you can: a restart pauses AutoPilot.
+# Deploy outside 09:15-16:10 ET when you can: a restart pauses the app's jobs.
 set -euo pipefail
 
 HOST=ubuntu@100.59.178.174

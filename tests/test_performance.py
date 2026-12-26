@@ -1,4 +1,4 @@
-"""Performance page: both $25,000 paper accounts, daily Trade Research values, Claude spend."""
+"""Performance page: the Trade Research paper account, daily values, Claude spend."""
 from __future__ import annotations
 
 import json
@@ -8,7 +8,6 @@ import pytest
 from sqlalchemy.orm import Session
 
 from api import database, performance
-from api.database import DailySummary
 from api.top50 import store as top50_store
 from api.trade_research import paper, store as tr_store
 
@@ -37,22 +36,6 @@ def market(monkeypatch):
 def test_max_drawdown():
     assert performance.max_drawdown([100, 120, 90, 130, 117]) == {"usd": -30.0, "pct": -25.0}
     assert performance.max_drawdown([100, 101]) == {"usd": 0.0, "pct": 0.0}
-
-
-def test_autopilot_value_is_25000_plus_cumulative_pnl():
-    with Session(database.engine) as s:
-        s.add_all([DailySummary(trade_date="2026-11-12", trades=3, wins=0, losses=3, realized_pnl=-121.07, total_r=-2.4),
-                   DailySummary(trade_date="2026-11-13", trades=2, wins=1, losses=1, realized_pnl=-43.82, total_r=-0.9),
-                   DailySummary(trade_date="2026-11-16", trades=1, wins=1, losses=0, realized_pnl=99.44, total_r=2.0)])
-        s.commit()
-    ap = performance.build()["autopilot"]
-    assert ap["start_cash"] == 25000
-    assert [d["value"] for d in ap["days"]] == [24878.93, 24835.11, 24934.55]
-    t = ap["totals"]
-    assert t["trades"] == 6 and t["wins"] == 2 and t["pnl"] == -65.45 and t["return_pct"] == -0.26
-    assert t["max_drawdown"]["usd"] == -164.89
-    assert t["best_day"]["date"] == "2026-11-16" and t["worst_day"]["date"] == "2026-11-12"
-    assert ap["verdict"] == "collecting"
 
 
 def test_trade_research_not_started_does_not_open_the_account(market):
@@ -112,4 +95,4 @@ def test_endpoint(market):
     from fastapi.testclient import TestClient
     from api.main import app
     body = TestClient(app).get("/performance").json()
-    assert set(body) >= {"autopilot", "trade_research", "ai_cost", "generated_at"}
+    assert set(body) >= {"trade_research", "ai_cost", "generated_at"}

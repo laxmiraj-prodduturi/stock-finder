@@ -714,7 +714,7 @@ class TestRecommendScalp:
 
 
 def test_below_average_rvol_does_not_earn_volume_points():
-    """AutoPilot runs with min_rvol=0.5; 0.8x volume must not score like heavy volume."""
+    """With min_rvol=0.5, 0.8x volume must not score like heavy volume."""
     from stock_finder import Scanner, ScanConfig
     from stock_finder.config import GateConfig
     from stock_finder.model import Bias, SignalValues

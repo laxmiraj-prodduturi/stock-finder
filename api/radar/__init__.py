@@ -1,6 +1,6 @@
 """
 Research radar: always-on research on the research machine, with open-source models and
-real-time data, for all three strategies (AutoPilot's Daily Picks, Trade Research and Weekly
+real-time data, for all three strategies (Daily Picks, Trade Research and Weekly
 Picks holdings, the Top 50).
 
   watch.tick()     every few minutes: real-time quotes, new headlines scored by FinBERT,

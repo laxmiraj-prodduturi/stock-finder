@@ -1,0 +1,217 @@
+{
+ "strategy": "holding_rules",
+ "title": "Trade Research holding rules",
+ "created": "2026-12-26T18:05:43+00:00",
+ "period": {
+  "start": "2017-01-01",
+  "end": "2026-11-20"
+ },
+ "seeds": 30,
+ "costs": {
+  "slippage_bps": 5.0,
+  "half_spread_bps": 2.0,
+  "commission_per_share": 0.0,
+  "per_side_pct": 0.07,
+  "text": "5 bps slippage + 2 bps half-spread per side, no commission"
+ },
+ "data": {
+  "coverage": {
+   "member_months": 65945,
+   "with_prices": 65419,
+   "pct": 99.2,
+   "most_missing": [
+    [
+     "MMC",
+     121
+    ],
+    [
+     "BLL",
+     77
+    ],
+    [
+     "WLTW",
+     72
+    ],
+    [
+     "JEC",
+     48
+    ],
+    [
+     "STI",
+     48
+    ],
+    [
+     "FI",
+     29
+    ],
+    [
+     "CBG",
+     27
+    ],
+    [
+     "BHGE",
+     27
+    ],
+    [
+     "IR",
+     16
+    ],
+    [
+     "FTI",
+     12
+    ],
+    [
+     "AA",
+     9
+    ],
+    [
+     "TE",
+     7
+    ],
+    [
+     "SNDK",
+     5
+    ],
+    [
+     "UA.C",
+     4
+    ],
+    [
+     "Q",
+     3
+    ]
+   ]
+  },
+  "limits": "S&P 500 instead of the Top 50; random choice instead of the Top 50 score."
+ },
+ "results": {
+  "live rules": {
+   "cagr": 5.22,
+   "cagr_2017_21": 7.68,
+   "cagr_2022_26": 2.37,
+   "max_dd": -46.9,
+   "sharpe": 0.333,
+   "2022": -16.9,
+   "cagr_low": 3.84,
+   "cagr_high": 6.56,
+   "buys": 851,
+   "sells": 705,
+   "invested_pct": 89,
+   "dsr": 0.7405
+  },
+  "equal 5% sizing": {
+   "cagr": 6.24,
+   "cagr_2017_21": 5.95,
+   "cagr_2022_26": 6.13,
+   "max_dd": -59.4,
+   "sharpe": 0.36,
+   "2022": -8.8,
+   "cagr_low": 3.03,
+   "cagr_high": 8.26,
+   "buys": 331,
+   "sells": 280,
+   "invested_pct": 99,
+   "dsr": 0.7669
+  },
+  "5%, never sell": {
+   "cagr": 5.69,
+   "cagr_2017_21": 4.8,
+   "cagr_2022_26": 6.48,
+   "max_dd": -39.2,
+   "sharpe": 0.379,
+   "2022": -8.4,
+   "cagr_low": 2.81,
+   "cagr_high": 8.21,
+   "buys": 27,
+   "sells": 7,
+   "invested_pct": 100,
+   "dsr": 0.784
+  },
+  "5%, 25% trailing stop": {
+   "cagr": 6.58,
+   "cagr_2017_21": 8.86,
+   "cagr_2022_26": 4.25,
+   "max_dd": -34.0,
+   "sharpe": 0.443,
+   "2022": -11.7,
+   "cagr_low": 3.7,
+   "cagr_high": 9.68,
+   "buys": 253,
+   "sells": 226,
+   "invested_pct": 99,
+   "dsr": 0.8354
+  },
+  "5%, hold one year": {
+   "cagr": 7.29,
+   "cagr_2017_21": 4.73,
+   "cagr_2022_26": 9.36,
+   "max_dd": -54.1,
+   "sharpe": 0.399,
+   "2022": -10.6,
+   "cagr_low": 5.99,
+   "cagr_high": 9.4,
+   "buys": 257,
+   "sells": 229,
+   "invested_pct": 99,
+   "dsr": 0.8026
+  },
+  "entry: any stock (control)": {
+   "cagr": 9.85,
+   "cagr_2017_21": 13.87,
+   "cagr_2022_26": 5.7,
+   "max_dd": -37.7,
+   "sharpe": 0.603,
+   "2022": -15.4,
+   "cagr_low": 7.55,
+   "cagr_high": 14.35,
+   "buys": 258,
+   "sells": 224,
+   "invested_pct": 99,
+   "dsr": 0.9301
+  },
+  "entry: momentum": {
+   "cagr": 10.17,
+   "cagr_2017_21": 17.26,
+   "cagr_2022_26": 3.29,
+   "max_dd": -39.5,
+   "sharpe": 0.538,
+   "2022": -9.8,
+   "cagr_low": 7.35,
+   "cagr_high": 13.46,
+   "buys": 252,
+   "sells": 224,
+   "invested_pct": 99,
+   "dsr": 0.8967
+  },
+  "entry: dip in uptrend": {
+   "cagr": 8.89,
+   "cagr_2017_21": 9.11,
+   "cagr_2022_26": 8.23,
+   "max_dd": -45.5,
+   "sharpe": 0.47,
+   "2022": 0.5,
+   "cagr_low": 6.71,
+   "cagr_high": 11.52,
+   "buys": 286,
+   "sells": 249,
+   "invested_pct": 94,
+   "dsr": 0.8551
+  },
+  "hold SPY": {
+   "cagr": 13.69,
+   "cagr_2017_21": 18.11,
+   "cagr_2022_26": 9.23,
+   "max_dd": -33.8,
+   "sharpe": 0.82,
+   "2022": -18.2
+  },
+  "hold equal-weight S&P (RSP)": {
+   "cagr": 11.04,
+   "cagr_2017_21": 15.32,
+   "cagr_2022_26": 6.83,
+   "max_dd": -39.0,
+   "sharpe": 0.656,
+   "2022": -11.6
+  }
+ }
+}

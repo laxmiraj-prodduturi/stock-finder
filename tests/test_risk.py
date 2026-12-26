@@ -64,7 +64,7 @@ def test_held_positions_count_toward_concurrency_limit(monkeypatch):
     assert any("max concurrent trades" in r for r in result["reasons"])
 
 
-def test_daily_trade_limit_counts_autopilot_entries(monkeypatch):
+def test_daily_trade_limit_counts_auto_entries(monkeypatch):
     seen: list = []
     _allow_all(monkeypatch, seen)
     _validate()

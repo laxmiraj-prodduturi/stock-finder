@@ -3,7 +3,7 @@ The radar's watcher: what to watch, and what changed. Runs every few minutes (wa
 
 What to watch (universe):
   holding   open or pending positions in Trade Research and Weekly Picks, from the trading server
-  day_pick  today's Daily Picks (the AutoPilot list), computed here from 07:00 ET, every 30 minutes
+  day_pick  today's Daily Picks, computed here from 07:00 ET, every 30 minutes
   top50     the latest Top 50 list
 
 Each tick: real-time quotes (Tradier); new headlines (Alpaca/Benzinga, real time) scored with

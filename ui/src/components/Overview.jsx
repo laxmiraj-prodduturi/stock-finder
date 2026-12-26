@@ -1,6 +1,6 @@
 import { Badge, Banner, Card, Dot, Empty, Loading, PageHeader, Stat, num, pct, rMultiple, signedUsd, trend, usd } from '../ui/kit'
 
-// Home page: the three paper accounts side by side, the market, recent trades, what runs next.
+// Home page: the paper accounts side by side, the market, recent trades, what runs next.
 // Data: GET /overview (api/overview.py), loaded by App so the side menu's status dots share it.
 
 const REASONS = { stop: 'Stop', target: 'Target', eod_flat: 'End of day', week_end: 'Week end' }
@@ -40,7 +40,6 @@ export default function Overview({ data, error, onNavigate }) {
 
   const m = data.market || {}
   const a = data.accounts || {}
-  const ap = a.autopilot || {}
   const tr = a.trade_research || {}
   const wk = a.weekly || {}
   const latest = wk.latest
@@ -68,20 +67,12 @@ export default function Overview({ data, error, onNavigate }) {
 
       {m.stand_down && (
         <Banner kind="warn" title={`VIX is ${m.vix.toFixed(2)}, above ${m.stand_down_at}.`}>
-          Weekly Picks makes no new picks and AutoPilot stands down until volatility eases.
+          Weekly Picks makes no new picks until volatility eases.
         </Banner>
       )}
 
       {a.error ? <Banner kind="bad" title="Accounts unavailable.">{a.error}</Banner> : (
-        <section aria-label="Paper accounts" className="k-grid k-grid--3">
-          <AccountCard
-            name="AutoPilot" style="Day trading" onOpen={() => onNavigate('autopilot')} error={ap.error}
-            value={usd(ap.value)} change={`${signedUsd(ap.pnl)} · ${pct(ap.return_pct)}`} changeTone={trend(ap.pnl)}
-            stats={[{ label: 'Trades', value: ap.trades ?? '–' },
-                    { label: 'Win rate', value: num(ap.win_rate) ? `${Math.round(ap.win_rate * 100)}%` : '–' },
-                    { label: 'Per trade', value: rMultiple(ap.avg_r), tone: trend(ap.avg_r) }]}
-            foot={ap.verdict_detail || 'Starts automatically on trading days'}
-          />
+        <section aria-label="Paper accounts" className="k-grid k-grid--2">
           <AccountCard
             name="Trade Research" style="Buy and hold" onOpen={() => onNavigate('research')} error={tr.error}
             value={tr.started ? usd(tr.value) : usd(25000)}

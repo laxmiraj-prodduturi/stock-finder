@@ -1,0 +1,70 @@
+{
+ "strategy": "dip50",
+ "title": "Buy the dip in the top 50",
+ "created": "2026-12-26T19:03:00+00:00",
+ "period": {
+  "start": "2017-01-01",
+  "end": "2026-11-20"
+ },
+ "costs": {
+  "slippage_bps": 5.0,
+  "half_spread_bps": 2.0,
+  "commission_per_share": 0.0,
+  "per_side_pct": 0.07,
+  "text": "5 bps slippage + 2 bps half-spread per side, no commission"
+ },
+ "results": {
+  "sell at +50%, wait in cash": {
+   "cagr": 8.58,
+   "cagr_2017_21": 10.16,
+   "cagr_2022_26": 6.52,
+   "max_dd": -29.6,
+   "sharpe": 0.559,
+   "2022": -14.4,
+   "in_dip_stocks_pct": 88,
+   "buys": 99,
+   "sells": 67
+  },
+  "sell at +50%, wait in SPY": {
+   "cagr": 11.48,
+   "cagr_2017_21": 14.28,
+   "cagr_2022_26": 8.22,
+   "max_dd": -29.3,
+   "sharpe": 0.688,
+   "2022": -12.5,
+   "in_dip_stocks_pct": 87,
+   "buys": 104,
+   "sells": 70
+  },
+  "sell at +50% if expensive, wait in SPY": {
+   "cagr": 10.98,
+   "cagr_2017_21": 14.56,
+   "cagr_2022_26": 7.15,
+   "max_dd": -28.2,
+   "sharpe": 0.69,
+   "2022": -15.3,
+   "in_dip_stocks_pct": 90,
+   "buys": 56,
+   "sells": 27
+  },
+  "never sell, wait in SPY": {
+   "cagr": 9.54,
+   "cagr_2017_21": 11.95,
+   "cagr_2022_26": 6.99,
+   "max_dd": -27.9,
+   "sharpe": 0.681,
+   "2022": -10.2,
+   "in_dip_stocks_pct": 91,
+   "buys": 22,
+   "sells": 1
+  },
+  "hold SPY": {
+   "cagr": 13.69,
+   "cagr_2017_21": 18.11,
+   "cagr_2022_26": 9.23,
+   "max_dd": -33.8,
+   "sharpe": 0.82,
+   "2022": -18.2
+  }
+ }
+}

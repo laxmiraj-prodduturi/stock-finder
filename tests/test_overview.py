@@ -10,11 +10,10 @@ def test_overview_has_every_part_and_survives_a_failing_one(monkeypatch):
     from api.weekly import store
     performance.init()
     store.init()
-    monkeypatch.setattr(performance, "build", lambda: {"autopilot": {"start_cash": 25000, "totals": {"pnl": -10.0, "trades": 2}},
-                                                       "trade_research": {"started": False, "totals": {}}, "ai_cost": {}})
+    monkeypatch.setattr(performance, "build", lambda: {"trade_research": {"started": True, "totals": {"value": 24990.0}}, "ai_cost": {}})
     out = overview.build()
     assert set(out) >= {"session", "market", "accounts", "recent_trades", "schedule", "system", "live_orders_possible"}
     assert out["market"]["stand_down"] is True
     assert "broker down" in out["recent_trades"]["error"]
-    assert out["accounts"]["autopilot"]["value"] == 24990.0
+    assert out["accounts"]["trade_research"]["value"] == 24990.0
     assert any("Weekly research" in s["what"] for s in out["schedule"])

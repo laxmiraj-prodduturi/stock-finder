@@ -11,7 +11,7 @@ def _no_live_ai_calls(monkeypatch):
 @pytest.fixture(autouse=True)
 def _isolated_db(tmp_path, monkeypatch):
     """Each test gets its own empty SQLite file, never the developer's stockfinder.db
-    (the AutoPilot loops now write analytics rows on every scan)."""
+    (several features write rows as they run)."""
     from sqlalchemy import create_engine
 
     from api import database

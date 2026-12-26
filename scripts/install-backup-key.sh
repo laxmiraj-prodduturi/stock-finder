@@ -6,7 +6,7 @@
 #
 #   scripts/install-backup-key.sh
 #
-# It does NOT restart the app (that would pause AutoPilot mid-session); the
+# It does NOT restart the app (so nothing is interrupted); the
 # next scripts/deploy-lightsail.sh picks the settings up.
 # To rotate: run it again, then delete the old key in IAM.
 set -euo pipefail

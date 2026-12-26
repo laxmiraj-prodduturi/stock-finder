@@ -1,12 +1,33 @@
 # Research
 
-Backtests and studies behind AutoPilot and Daily Picks. Run them from the repo
+## Validated backtests (2017–2026, point-in-time data)
+
+```bash
+.venv/bin/python -m research.weekly_rules_backtest   # Weekly Picks rules; report uploads to the Backtests page
+```
+
+These use `research/history.py`: official Alpaca daily bars (split/dividend adjusted,
+**including delisted and acquired companies**), S&P 500 membership **as of each month**
+(rebuilt from the Wikipedia page's revision history), and Cboe's VIX history. Every
+report states its price coverage of point-in-time members and its limits.
+
+`research/backtest_core.py` adds trading costs (slippage + half-spread per side),
+walk-forward testing (tune on 3 years, test on the next unseen year), and the
+overfitting checks: probabilistic and **deflated Sharpe ratio**. The DSR counts every
+parameter set ever evaluated, from **`research/trials.jsonl`**: it is committed, and
+lines must never be removed, or the correction for variants tried stops being honest.
+Reports are saved in `research/reports/` and uploaded with `WEEKLY_IMPORT_TOKEN`.
+
+A strategy "passes" only when its walk-forward Sharpe beats SPY over the same weeks,
+its DSR is at least 0.95, and its live settings beat SPY and 90% of random picks.
+
+## Earlier studies (short history, current membership)
+
+Backtests and studies behind Daily Picks and the removed AutoPilot. Run them from the repo
 root with the project virtualenv:
 
 ```bash
 .venv/bin/python -m research.selection_backtest      # Daily Picks selection methods
-.venv/bin/python -m research.autopilot_replay        # AutoPilot entry rules, exit variants
-.venv/bin/python -m research.published_strategies    # VWAP trend, noise area, first-hour momentum
 .venv/bin/python -m research.orb_stocks_in_play      # ORB "Stocks in Play" (Zarattini et al. 2024)
 ```
 
@@ -63,10 +84,7 @@ Picks are made at 10:00 ET from data available then; five picks a day per method
 - **Benzinga catalysts** slightly improved movers (−0.03R vs −0.18R at market entry)
   but not significantly.
 
-AutoPilot's `daily_picks` strategy trades `setup_detected` picks with these plan
-rules, so it is **paper-only** (`AUTOPILOT_PICKS_ALLOW_LIVE` must be set to trade
-live). Every detected setup it sees is journaled as `pick_candidate`, so paper
-results can be compared with this backtest going forward.
+AutoPilot, which traded these plans, was removed on 2026-12-26.
 
 Next questions worth testing (decide the rules *before* looking at results):
 wider stops / hold-to-close on movers in the direction of the day's move, and a

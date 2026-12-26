@@ -34,7 +34,7 @@ from api import daily_picks as dp
 logger = logging.getLogger(__name__)
 
 # Pre-filter defaults
-MIN_PRICE = 5.0                         # SEC "penny stock" line; AutoPilot enforces it again at order time
+MIN_PRICE = 5.0                         # SEC "penny stock" line
 # Tradier exchange codes for over-the-counter quotes (OTCBB, other OTC):
 # thin, loosely regulated, and where most penny stocks trade
 OTC_EXCHANGES = {"U", "V"}

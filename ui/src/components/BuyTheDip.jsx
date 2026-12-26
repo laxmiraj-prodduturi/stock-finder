@@ -1,0 +1,90 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Banner, Card, Empty, Loading, PageHeader, Stat, pct, signedUsd, trend, usd } from '../ui/kit'
+
+// The Buy the Dip paper account against SPY and XLG. Data: GET /dip (api/dip_paper.py).
+
+export default function BuyTheDip() {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch('/dip')
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      setData(await res.json()); setError(null)
+    } catch (e) { setError(String(e.message || e)) }
+  }, [])
+  useEffect(() => { load(); const t = setInterval(load, 120_000); return () => clearInterval(t) }, [load])
+
+  if (error && !data) return <Banner kind="bad" title="Could not load Buy the Dip.">{error}</Banner>
+  if (!data) return <Loading />
+
+  const r = data.rules
+  const subtitle = `${usd(r.start_cash, 0)} paper money · buys a top-${r.universe} company ${r.dip_pct}% below its 52-week high, `
+    + `sells at +${r.gain_pct}%, at most ${r.max_positions} stocks, idle money in SPY`
+
+  return (
+    <>
+      <PageHeader title="Buy the Dip" subtitle={subtitle} />
+      <Banner kind="warn" title="An experiment, not a proven strategy.">
+        In a 2017–2026 backtest these rules made about 11% a year; holding SPY made about 14%.
+      </Banner>
+      {!data.started ? (
+        <Empty title="Not started yet">
+          {data.enabled ? 'The first run is the next trading day after 10:00 ET.' : 'Switched off here (DIP_PAPER is not set).'}
+        </Empty>
+      ) : (
+        <>
+          <div className="k-grid k-grid--3">
+            <Card title="Buy the Dip">
+              <Stat label="Value" value={usd(data.value)} sub={pct(data.return_pct)} tone={trend(data.return_pct)} />
+            </Card>
+            <Card title="Same money in SPY">
+              <Stat label="Return" value={pct(data.spy_return_pct)} tone={trend(data.spy_return_pct)} />
+            </Card>
+            <Card title="Same money in XLG (top 50)">
+              <Stat label="Return" value={pct(data.xlg_return_pct)} tone={trend(data.xlg_return_pct)} />
+            </Card>
+          </div>
+          <Card title={`Holdings (${data.positions.length} of ${r.max_positions})`}
+                aside={`SPY ${usd(data.spy_value, 0)} · cash ${usd(data.cash, 0)} · since ${data.since}, updated ${data.as_of}`}>
+            {data.positions.length ? (
+              <div className="k-table-wrap">
+                <table className="k-table">
+                  <thead><tr><th>Stock</th><th>Bought</th><th className="k-num">Shares</th><th className="k-num">Cost</th>
+                    <th className="k-num">Price</th><th className="k-num">Value</th><th className="k-num">Gain</th></tr></thead>
+                  <tbody>
+                    {data.positions.map(p => (
+                      <tr key={p.symbol}>
+                        <td><strong>{p.symbol}</strong></td><td className="k-muted">{p.since}</td>
+                        <td className="k-num">{p.shares}</td><td className="k-num">{usd(p.cost)}</td>
+                        <td className="k-num">{usd(p.price)}</td><td className="k-num">{usd(p.value)}</td>
+                        <td className={`k-num k-${trend(p.gain_pct)}`}>{pct(p.gain_pct, 1)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : <Empty title="No dip stocks yet">All the money is in SPY until a top-{r.universe} company falls far enough.</Empty>}
+          </Card>
+          <Card title="Trades">
+            <div className="k-table-wrap">
+              <table className="k-table">
+                <thead><tr><th>Date</th><th>Side</th><th>Stock</th><th className="k-num">Shares</th>
+                  <th className="k-num">Price</th><th>Why</th></tr></thead>
+                <tbody>
+                  {data.trades.map((t, i) => (
+                    <tr key={i}>
+                      <td className="k-muted">{t.date}</td><td>{t.side}</td><td><strong>{t.symbol}</strong></td>
+                      <td className="k-num">{t.shares}</td><td className="k-num">{usd(t.price)}</td><td>{t.why}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+          <span className="k-muted">Difference from SPY so far: {signedUsd(data.value - data.days[data.days.length - 1].spy)}. Prices only; dividends are not counted.</span>
+        </>
+      )}
+    </>
+  )
+}

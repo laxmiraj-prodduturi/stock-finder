@@ -1,0 +1,62 @@
+{
+ "strategy": "largest",
+ "title": "Largest companies",
+ "created": "2026-12-26T18:35:59+00:00",
+ "period": {
+  "start": "2017-01-01",
+  "end": "2026-11-20"
+ },
+ "costs": {
+  "slippage_bps": 5.0,
+  "half_spread_bps": 2.0,
+  "commission_per_share": 0.0,
+  "per_side_pct": 0.07,
+  "text": "5 bps slippage + 2 bps half-spread per side, no commission"
+ },
+ "results": {
+  "top 10": {
+   "cagr": 21.1,
+   "cagr_2017_21": 31.28,
+   "cagr_2022_26": 11.07,
+   "max_dd": -37.8,
+   "sharpe": 0.999,
+   "2022": -34.2,
+   "turnover_pct": 41
+  },
+  "top 30": {
+   "cagr": 17.1,
+   "cagr_2017_21": 22.4,
+   "cagr_2022_26": 11.6,
+   "max_dd": -30.2,
+   "sharpe": 0.936,
+   "2022": -25.7,
+   "turnover_pct": 38
+  },
+  "top 50": {
+   "cagr": 16.28,
+   "cagr_2017_21": 21.99,
+   "cagr_2022_26": 10.45,
+   "max_dd": -29.8,
+   "sharpe": 0.925,
+   "2022": -24.2,
+   "turnover_pct": 36
+  },
+  "top 30, equal amounts": {
+   "cagr": 13.69,
+   "cagr_2017_21": 14.26,
+   "cagr_2022_26": 12.94,
+   "max_dd": -32.6,
+   "sharpe": 0.851,
+   "2022": -16.5,
+   "turnover_pct": 55
+  },
+  "hold SPY": {
+   "cagr": 13.69,
+   "cagr_2017_21": 18.11,
+   "cagr_2022_26": 9.23,
+   "max_dd": -33.8,
+   "sharpe": 0.82,
+   "2022": -18.2
+  }
+ }
+}

@@ -1,12 +1,12 @@
 """
 Daily Picks pipeline as one function: build_snapshot().
 
-The Daily Picks page, its trade plans, and AutoPilot's "daily_picks" strategy
+The Daily Picks page and its trade plans
 all call this, so a card, its plan and any order come from the same quotes,
 bars, setup and moment in time.
 
     discover → real-time quote pre-filter → validate & rank → setup → plan
-    (→ news/SEC context and AI research notes for the page; AutoPilot skips both)
+    (→ news/SEC context and AI research notes for the page; the page skips both)
 
 Market-wide discovery needs Tradier quotes (security type, last-trade time,
 bid/ask). Without Tradier the snapshot falls back to the fixed watchlist and
@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional
 
 import pandas as pd
@@ -159,7 +159,7 @@ def build_snapshot(
     risk_dollars: float = daily_picks.DEFAULT_RISK_DOLLARS,
     with_context: bool = True,
 ) -> dict:
-    """Everything Daily Picks shows — and AutoPilot trades — from one moment.
+    """Everything Daily Picks shows — and the page trades — from one moment.
 
     Returns `setups` (setup_detected, ranked by RVOL) and `watchlist` (all other
     eligible names, ranked by RVOL/activity), each pick with its `plan`.
@@ -220,7 +220,7 @@ def build_snapshot(
     if with_context:
         news_sources = enrich_with_context(setups + watchlist, now, alpaca)
         # Research only: notes are written in the background and shown on the
-        # page. Nothing in ranking, plans or AutoPilot reads them.
+        # page. Nothing in ranking, plans or the page reads them.
         for pick in setups + watchlist:
             pick["research"] = pick_research.request(pick, now)
         research_usage = pick_research.usage()
@@ -321,9 +321,66 @@ def enrich_with_context(picks: List[dict], now: datetime, alpaca) -> dict:
             "filings_unavailable": None if filings_state["ok"] else filings_state["reason"]}
 
 
+_ET = daily_picks.ET
+_symbol_meta_cache: dict = {}
+
+
+def _fetch_symbol_meta(symbol: str) -> dict:
+    """Fetch sector, short interest %, and earnings proximity from yfinance. Cached daily."""
+    today_str = datetime.now(_ET).date().isoformat()
+    cache_key = f"{symbol}:{today_str}"
+    if cache_key in _symbol_meta_cache:
+        return _symbol_meta_cache[cache_key]
+
+    result: dict = {"sector": None, "short_pct": None, "earnings_blackout": False}
+    try:
+        import yfinance as yf
+
+        tk = yf.Ticker(symbol)
+        info = tk.info or {}
+        result["sector"] = info.get("sector")
+        raw_si = info.get("shortPercentOfFloat")
+        result["short_pct"] = float(raw_si) if raw_si is not None else None
+
+        # Earnings proximity check (3-day window)
+        try:
+            cal = tk.calendar
+            today = datetime.now(_ET).date()
+            cutoff = today + timedelta(days=3)
+            dates: list = []
+            if isinstance(cal, dict):
+                raw = cal.get("Earnings Date", [])
+                dates = raw if isinstance(raw, list) else ([raw] if raw else [])
+            elif hasattr(cal, "loc"):
+                try:
+                    raw = cal.loc["Earnings Date"]
+                    dates = raw.tolist() if hasattr(raw, "tolist") else [raw]
+                except Exception:
+                    dates = []
+            for d in dates:
+                if d is None:
+                    continue
+                if hasattr(d, "date"):
+                    d = d.date()
+                elif isinstance(d, str):
+                    try:
+                        d = date.fromisoformat(d[:10])
+                    except Exception:
+                        continue
+                if isinstance(d, date) and today <= d <= cutoff:
+                    result["earnings_blackout"] = True
+                    break
+        except Exception:
+            pass
+    except Exception:
+        logger.debug("_fetch_symbol_meta: yfinance lookup failed for %s", symbol)
+
+    _symbol_meta_cache[cache_key] = result
+    return result
+
+
 def _flag_earnings(picks: List[dict]) -> None:
     """Earnings-within-3-days flag (yfinance calendar, cached daily)."""
-    from api.autotrader import _fetch_symbol_meta
     with ThreadPoolExecutor(max_workers=max(len(picks), 1)) as ex:
         futures = {ex.submit(_fetch_symbol_meta, p["symbol"]): p for p in picks}
         for future in as_completed(futures):
