@@ -270,7 +270,7 @@ def review(state: dict, today: date, prices: Dict[str, float], highs: Dict[str, 
             continue
         report = dip_research.research(sym, below[sym], prices[sym], today)
         if not report and dip_research.exhausted():       # money gone: last verdict, else the price rule alone
-            report = dip_research.latest(sym) or {"verdict": "unclear"}
+            report = dip_research.latest(sym) or {"verdict": "buy"}
         if not report:
             continue                                      # research failed: wait for the next day
         (veto if report["verdict"] == "skip" else allow).add(sym)

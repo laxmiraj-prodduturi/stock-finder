@@ -46,7 +46,7 @@ def test_stops_at_the_budget_and_counts_failures(monkeypatch):
 
 
 def test_skip_keeps_a_stock_out_and_failure_waits(monkeypatch):
-    fresh(monkeypatch, {"AAA": "skip", "BBB": "unclear", "CCC": None})
+    fresh(monkeypatch, {"AAA": "skip", "BBB": "buy", "CCC": None})
     state = d.new_account("2026-12-28", 500.0, 50.0)
     state["universe"] = ["AAA", "BBB", "CCC"]
     prices = {"SPY": 500.0, "XLG": 50.0, "AAA": 50.0, "BBB": 60.0, "CCC": 70.0}

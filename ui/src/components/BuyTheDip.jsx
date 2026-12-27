@@ -19,6 +19,7 @@ function ResearchCheck({ research: x }) {
         <details key={r.id}>
           <summary>
             <strong>{r.symbol}</strong> <Badge kind={VERDICT[r.verdict]}>{r.verdict}</Badge>{' '}
+            {r.confidence && <span className="k-muted">{r.confidence} confidence · </span>}
             <span className="k-muted">{r.date} · {r.below_pct}% below its high</span> — {r.summary}
           </summary>
           <p><strong>Why it fell:</strong> {r.why_it_fell}</p>

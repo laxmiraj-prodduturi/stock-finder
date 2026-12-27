@@ -21,7 +21,7 @@ services:
       DIP_PAPER: "true"              # $50k buy-the-dip paper account, see api/dip_paper.py
       SELLOFF_ALERTS: "true"         # email on unusual falls, see api/selloff.py
       DIP_RESEARCH: "true"
-      RESEARCH_BUDGET_USD: "19"
+      RESEARCH_BUDGET_USD: "18"
     volumes:
       - data:/data
     # Leaves room for lease-manager on a 2 GB server.
