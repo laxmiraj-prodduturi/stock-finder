@@ -1,7 +1,38 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Banner, Card, Empty, Loading, PageHeader, Stat, pct, signedUsd, trend, usd } from '../ui/kit'
+import { Badge, Banner, Card, Empty, Loading, PageHeader, Stat, pct, signedUsd, trend, usd } from '../ui/kit'
 
 // The Buy the Dip paper account against SPY and XLG. Data: GET /dip (api/dip_paper.py).
+
+const VERDICT = { buy: 'good', skip: 'bad', unclear: 'warn' }
+
+// The second account follows Claude's vetoes; every stored report can be opened here.
+function ResearchCheck({ research: x }) {
+  const acct = x.account
+  return (
+    <Card title="Research check"
+          aside={`${x.on ? '' : 'Off here · '}${usd(x.spent)} of ${usd(x.budget, 0)} spent on research`}>
+      {acct ? (
+        <p>Account that skips what research rejects: <strong>{usd(acct.value)}</strong> ({pct(acct.return_pct)}) since {acct.since}.
+          {' '}Holds {acct.symbols.join(', ') || 'no dip stocks'}.</p>
+      ) : <p className="k-muted">The second paper account starts with the first research run.</p>}
+      {x.reports.map(r => (
+        <details key={r.id}>
+          <summary>
+            <strong>{r.symbol}</strong> <Badge kind={VERDICT[r.verdict]}>{r.verdict}</Badge>{' '}
+            <span className="k-muted">{r.date} · {r.below_pct}% below its high</span> — {r.summary}
+          </summary>
+          <p><strong>Why it fell:</strong> {r.why_it_fell}</p>
+          <strong>In favour</strong>
+          <ul>{r.in_favour.map((t, i) => <li key={i}>{t}</li>)}</ul>
+          <strong>Against</strong>
+          <ul>{r.against.map((t, i) => <li key={i}>{t}</li>)}</ul>
+          <strong>Sources</strong>
+          <ul>{r.sources.map((s, i) => <li key={i}><a href={s.url} target="_blank" rel="noreferrer">{s.title}</a></li>)}</ul>
+        </details>
+      ))}
+    </Card>
+  )
+}
 
 export default function BuyTheDip() {
   const [data, setData] = useState(null)
@@ -107,6 +138,7 @@ export default function BuyTheDip() {
           <span className="k-muted">Difference from SPY so far: {signedUsd(data.value - data.days[data.days.length - 1].spy)}. Prices only; dividends are not counted.</span>
         </>
       )}
+      <ResearchCheck research={data.research} />
       <Card title="Unusual sell-offs"
             aside={`${a.on ? '' : 'Checks are off here · '}down ${a.min_drop_pct}%+ and ${a.min_times}× its usual move`}>
         {a.recent.length ? (

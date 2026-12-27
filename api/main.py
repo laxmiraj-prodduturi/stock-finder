@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
-from api import analytics, dip_paper, daily_picks, market_calendar, overview, performance, picks_service, selloff, universe
+from api import analytics, dip_paper, dip_research, daily_picks, market_calendar, overview, performance, picks_service, selloff, universe
 from api.top50 import labels as top50_labels, router as top50_router, service as top50_service, store as top50_store
 from api.trade_research import paper as trade_paper, router as trade_research_router, store as trade_research_store
 from api.weekly import paper as weekly_paper, router as weekly_router, service as weekly_service, store as weekly_store
@@ -97,6 +97,7 @@ async def lifespan(app: FastAPI):
         selloff_job = asyncio.create_task(selloff.loop())
         logger.info("Sell-off alerts: checking every %d minutes in market hours", selloff.CHECK_EVERY // 60)
     dip_paper.init()
+    dip_research.init()
     dip_job = None
     if dip_paper.enabled() and _tradier_key:
         dip_job = asyncio.create_task(dip_paper.loop())
