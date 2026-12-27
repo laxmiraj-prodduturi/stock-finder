@@ -91,6 +91,7 @@ async def lifespan(app: FastAPI):
         daily_job = asyncio.create_task(_analytics_daily_loop())
         logger.info("Daily job: Trade Research value + S3 backup run 20 min after each close (bucket: %s)",
                     os.environ.get("BACKUP_S3_BUCKET") or "not set, backup skipped")
+    selloff.init()
     selloff_job = None
     if selloff.enabled() and _tradier_key:
         selloff_job = asyncio.create_task(selloff.loop())
@@ -108,24 +109,26 @@ async def lifespan(app: FastAPI):
     weekly_store.init()
     radar_store.init()
     backtest_api.init()
+    # The other strategies and research jobs are off: Buy the Dip is the one strategy.
+    legacy = os.environ.get("LEGACY_FEATURES", "").strip().lower() in {"1", "true", "yes"}
     top50_job = None
-    if top50_service.schedule_enabled():
+    if legacy and top50_service.schedule_enabled():
         top50_job = asyncio.create_task(top50_router.daily_loop())
         logger.info("Top 50: refresh %s", top50_service.schedule_label())
     top50_labels_job = (asyncio.create_task(top50_router.labels_loop())
-                        if top50_labels.schedule_enabled() else None)
-    trade_paper_job = asyncio.create_task(trade_research_router.paper_fill_loop())
-    trade_auto_job = asyncio.create_task(trade_research_router.auto_paper_loop())
+                        if legacy and top50_labels.schedule_enabled() else None)
+    trade_paper_job = asyncio.create_task(trade_research_router.paper_fill_loop()) if legacy else None
+    trade_auto_job = asyncio.create_task(trade_research_router.auto_paper_loop()) if legacy else None
     weekly_research_job = weekly_paper_job = weekly_watch_job = radar_watch_job = radar_worker_job = None
-    if radar_watch.enabled():
+    if legacy and radar_watch.enabled():
         radar_watch_job = asyncio.create_task(radar_router.watch_loop())
         radar_worker_job = asyncio.create_task(radar_router.worker_loop())
         logger.info("Research radar: watching holdings, Daily Picks and the Top 50 around the clock")
-    if weekly_service.research_enabled():
+    if legacy and weekly_service.research_enabled():
         weekly_research_job = asyncio.create_task(weekly_router.research_loop())
         logger.info("Weekly Picks: local-model research %s (model %s)",
                     weekly_service.schedule_label(), weekly_router.llm.model())
-    if weekly_paper.enabled():
+    if legacy and weekly_paper.enabled():
         weekly_paper_job = asyncio.create_task(weekly_router.paper_loop())
         weekly_watch_job = asyncio.create_task(weekly_router.watch_loop())
         logger.info("Weekly Picks: receiving picks at %s and paper trading them", weekly_router.IMPORT_PATH)

@@ -538,3 +538,4 @@
 {"at": "2026-12-26T19:03:00+00:00", "params": {"park_in_spy": true, "sell": "gain_expensive"}, "periods": 515, "sharpe": 0.09562162187160148, "strategy": "dip50", "window": "2017..2026"}
 {"at": "2026-12-26T19:03:00+00:00", "params": {"park_in_spy": true, "sell": "never"}, "periods": 515, "sharpe": 0.09440011913143845, "strategy": "dip50", "window": "2017..2026"}
 {"at": "2026-12-26T19:04:13+00:00", "params": {"max_positions": 15, "park_in_spy": true, "sell": "gain"}, "periods": 515, "sharpe": 0.08902261049029872, "strategy": "dip50", "window": "2017..2026"}
+{"at": "2026-12-26T19:13:23+00:00", "params": {"max_positions": 15, "park_in_spy": true, "rebalance": "quarterly", "sell": "gain"}, "periods": 515, "sharpe": 0.08318049118389158, "strategy": "dip50", "window": "2017..2026"}

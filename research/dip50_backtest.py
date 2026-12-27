@@ -54,7 +54,7 @@ def inputs(p):
     return fill(top), fill(rich)
 
 
-def simulate(p, top, rich, sell, park, spy_open, spy_close, costs, max_positions=10_000):
+def simulate(p, top, rich, sell, park, spy_open, spy_close, costs, max_positions=10_000, rebalance=False):
     days, opens, closes = p["days"], p["open"], p["close"]
     high = pd.DataFrame(closes).rolling(252, min_periods=200).max().to_numpy()
     first = int(np.searchsorted(days, pd.Timestamp(hold.START)))
@@ -73,6 +73,25 @@ def simulate(p, top, rich, sell, park, spy_open, spy_close, costs, max_positions
                 del held[c]
                 sells += 1
         value = cash + units * spy_close[y] + sum(q * closes[y, c] for c, (q, _) in held.items())
+        if rebalance and days[i].month != days[y].month and days[i].month in (1, 4, 7, 10):
+            for c, (q, cost) in list(held.items()):           # back to one slot each; SPY takes the difference
+                if np.isnan(opens[i, c]):
+                    continue
+                diff = value * SLOT - q * opens[i, c]
+                if diff < 0:
+                    qty = -diff / opens[i, c]
+                    held[c] = (q - qty, cost)
+                    cash += qty * costs.sell(opens[i, c])
+                else:
+                    diff = min(diff, cash + units * costs.sell(spy_open[i]))
+                    if cash < diff and units:
+                        need = min(units, (diff - cash) / costs.sell(spy_open[i]))
+                        units -= need
+                        cash += need * costs.sell(spy_open[i])
+                    price = costs.buy(opens[i, c])
+                    qty = min(diff, cash) / price
+                    held[c] = (q + qty, (q * cost + qty * price) / (q + qty))
+                    cash -= qty * price
         fallen = [c for c in np.flatnonzero(top[y] & (closes[y] <= (1 - DIP) * high[y]))
                   if c not in held and not np.isnan(opens[i, c])]
         for c in sorted(fallen, key=lambda c: closes[y, c] / high[y, c]):

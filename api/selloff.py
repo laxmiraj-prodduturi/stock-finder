@@ -4,21 +4,29 @@ Unusual sell-off alerts for a list of large companies.
 A stock is flagged when it is down at least MIN_DROP on the day AND its move relative to SPY is
 at least MIN_UNUSUAL times its own usual daily size (previous 60 days), so a 4% day in a jumpy
 stock or a market-wide fall does not count. Checked every 10 minutes in market hours; one email
-per stock per day, with recent headlines. It only informs: nothing here places an order.
+per stock per day, with recent headlines and (at most 3 a day) a short AI note on the likely
+cause. Each is kept for the Buy the Dip page. It only informs: nothing here places an order.
 research/selloff_study.py measures what has happened after such days, using the same thresholds.
 
-Settings (env): SELLOFF_ALERTS=true turns it on; SELLOFF_SYMBOLS overrides the list; Trade
-Research holdings are always added. Email uses the NOTIFY_* settings (api/weekly/notify.py).
+Settings (env): SELLOFF_ALERTS=true turns it on; SELLOFF_SYMBOLS overrides the list; Buy the Dip
+holdings are always added. Email uses the NOTIFY_* settings (api/weekly/notify.py).
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import statistics
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 from zoneinfo import ZoneInfo
+
+from sqlalchemy import Column, String, Text, select
+from sqlalchemy.orm import Session
+
+from api import ai_notes, database
+from api.database import Base
 
 logger = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
@@ -30,6 +38,41 @@ DEFAULT_SYMBOLS = ("AAPL NVDA MSFT GOOG AMZN META TSLA AVGO LLY MU WMT JPM AMD X
                    "PLTR CVX COST CSCO KO ORCL PG MRK UNH INTC BAC").split()
 
 
+class SelloffEvent(Base):
+    __tablename__ = "selloff_event"
+    key  = Column(String(32), primary_key=True)   # "2026-12-28:AVGO"
+    data = Column(Text, nullable=False)
+
+
+def init() -> None:
+    Base.metadata.create_all(database.engine, tables=[SelloffEvent.__table__])
+
+
+def recent(limit: int = 10) -> List[dict]:
+    """Newest first."""
+    with Session(database.engine) as s:
+        rows = s.scalars(select(SelloffEvent).order_by(SelloffEvent.key.desc()).limit(limit))
+        return [json.loads(r.data) for r in rows]
+
+
+def record(hit: dict, day: str, now: datetime) -> dict:
+    """The stored alert for this stock and day; headlines and the AI note are fetched only the first time."""
+    key = f"{day}:{hit['symbol']}"
+    with Session(database.engine) as s:
+        row = s.get(SelloffEvent, key)
+        if row:
+            return json.loads(row.data)
+        today = s.scalars(select(SelloffEvent).where(SelloffEvent.key.like(f"{day}:%")))
+        explained = sum(1 for r in today if json.loads(r.data).get("note"))
+    news = _headlines(hit["symbol"], now)
+    note = ai_notes.explain(hit, news) if explained < ai_notes.MAX_EXPLANATIONS else None
+    event = {**hit, "date": day, "headlines": news, "note": note}
+    with Session(database.engine) as s:
+        s.add(SelloffEvent(key=key, data=json.dumps(event)))
+        s.commit()
+    return event
+
+
 def enabled() -> bool:
     return os.environ.get("SELLOFF_ALERTS", "").strip().lower() in {"1", "true", "yes"}
 
@@ -38,9 +81,8 @@ def symbols() -> List[str]:
     raw = os.environ.get("SELLOFF_SYMBOLS", "").replace(",", " ").upper().split()
     wanted = list(raw or DEFAULT_SYMBOLS)
     try:
-        from api.trade_research import paper
-        if paper.mode() == "paper":
-            wanted += [h["symbol"] for h in paper.account()["holdings"]]
+        from api import dip_paper
+        wanted += list((dip_paper.load() or {}).get("positions", {}))
     except Exception as exc:
         logger.info("selloff: holdings unavailable: %s", type(exc).__name__)
     return list(dict.fromkeys(wanted))
@@ -111,18 +153,21 @@ def check(now: Optional[datetime] = None) -> List[dict]:
 
 
 def alert(now: Optional[datetime] = None) -> List[dict]:
-    """check() and email each new one. Returns those emailed."""
+    """check(), keep each new one and email it. Returns those emailed."""
     from api.weekly import notify, store
     now = now or datetime.now(timezone.utc)
     sent = []
     for hit in check(now):
-        key = f"{hit['symbol']}:{now.astimezone(ET).date()}"
+        day = now.astimezone(ET).date().isoformat()
+        event = record(hit, day, now)
+        key = f"{hit['symbol']}:{day}"
         if store.notice_sent("selloff", key):
             continue
-        news = _headlines(hit["symbol"], now)
+        news = event["headlines"]
         body = "\n".join([
             f"{hit['symbol']} is down {abs(hit['move_pct'])}% today (SPY {hit['spy_pct']:+}%).",
             f"Against SPY, that is {hit['times_usual']} times its usual daily move.", "",
+            *([f"AI note: {event['note']}", ""] if event["note"] else []),
             "Recent headlines:", *([f"  - {h}" for h in news] or ["  (none found)"]), "",
             "Past sell-offs like this have gone both ways; this is a prompt to look, not a buy signal.",
             notify.APP_URL])

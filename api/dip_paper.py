@@ -5,12 +5,14 @@ Buy the Dip paper account: simulated money only, no orders are ever sent.
   buy       at least 20% below the 52-week high, deepest first, 1/15 of the account each,
             at most 15 stocks
   sell      up 50% on the purchase price
+  rebalance once a quarter, every stock held is reset to 1/15 of the account
   idle      money not in a dip stock sits in SPY
   compare   the same $50,000 held in SPY, and in XLG (the top-50 fund), from the same day
 
 Runs once each trading day after 10:00 ET when DIP_PAPER=true. Prices only: dividends are
 left out of the account and both comparisons. Costs: 7 basis points per trade.
 research/dip50_backtest.py tested these rules on 2017-2026: they trailed SPY.
+Once a week a short AI note describes the account (api/ai_notes.py); it decides nothing.
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ from fastapi import APIRouter
 from sqlalchemy import Column, Integer, Text
 from sqlalchemy.orm import Session
 
-from api import database
+from api import ai_notes, database, selloff
 from api.database import Base
 
 logger = logging.getLogger(__name__)
@@ -92,6 +94,44 @@ def _trade(state, today, side, symbol, shares, price, why):
                             "price": round(price, 2), "why": why})
 
 
+def quarter_of(day: str) -> str:
+    return f"{day[:4]}Q{(int(day[5:7]) - 1) // 3 + 1}"
+
+
+def _raise_cash(state, today, amount, spy, why) -> None:
+    """Sells just enough SPY (as far as there is any) to have `amount` in cash."""
+    short = amount - state["cash"]
+    if short > 0 and state["spy_shares"]:
+        need = min(state["spy_shares"], int(short / (spy * (1 - COST))) + 1)
+        state["spy_shares"] -= need
+        state["cash"] += need * spy * (1 - COST)
+        _trade(state, today, "sell", "SPY", need, spy, why)
+
+
+def rebalance(state: dict, today: str, prices: Dict[str, float]) -> None:
+    """Every stock held back to 1/MAX_POSITIONS of the account: trims first, then top-ups."""
+    target = value(state, prices) / MAX_POSITIONS
+    held = [(s, p) for s, p in state["positions"].items() if s in prices]
+    for sym, pos in held:
+        shares = int((pos["shares"] * prices[sym] - target) // prices[sym])
+        if shares > 0:
+            pos["shares"] -= shares
+            state["cash"] += shares * prices[sym] * (1 - COST)
+            _trade(state, today, "sell", sym, shares, prices[sym], "quarterly rebalance")
+    for sym, pos in held:
+        price = prices[sym] * (1 + COST)
+        shares = int((target - pos["shares"] * prices[sym]) // price)
+        if shares <= 0:
+            continue
+        _raise_cash(state, today, shares * price, prices["SPY"], f"to top up {sym}")
+        shares = min(shares, int(state["cash"] // price))
+        if shares > 0:
+            pos["cost"] = (pos["shares"] * pos["cost"] + shares * price) / (pos["shares"] + shares)
+            pos["shares"] += shares
+            state["cash"] -= shares * price
+            _trade(state, today, "buy", sym, shares, prices[sym], "quarterly rebalance")
+
+
 def step(state: dict, today: str, prices: Dict[str, float], highs: Dict[str, float]) -> dict:
     """One trading day. `highs` are 52-week highs from closed sessions; `prices` are live."""
     for sym, pos in list(state["positions"].items()):
@@ -103,6 +143,10 @@ def step(state: dict, today: str, prices: Dict[str, float], highs: Dict[str, flo
             state["cash"] += pos["shares"] * price * (1 - COST)
             _trade(state, today, "sell", sym, pos["shares"], price, f"up {price / pos['cost'] - 1:.0%}")
             del state["positions"][sym]
+    quarter = quarter_of(today)
+    if state.setdefault("rebalanced", quarter_of(state["started"])) != quarter:
+        rebalance(state, today, prices)
+        state["rebalanced"] = quarter
     total = value(state, prices)
     spy = prices["SPY"]
     fallen = sorted((prices[s] / highs[s], s) for s in state["universe"]
@@ -115,12 +159,7 @@ def step(state: dict, today: str, prices: Dict[str, float], highs: Dict[str, flo
         shares = int(budget // price)
         if not shares or budget < total / MAX_POSITIONS / 2:
             continue
-        short = shares * price - state["cash"]
-        if short > 0:                                        # sell just enough SPY
-            need = min(state["spy_shares"], int(short / (spy * (1 - COST))) + 1)
-            state["spy_shares"] -= need
-            state["cash"] += need * spy * (1 - COST)
-            _trade(state, today, "sell", "SPY", need, spy, f"to buy {sym}")
+        _raise_cash(state, today, shares * price, spy, f"to buy {sym}")
         state["cash"] -= shares * price
         state["positions"][sym] = {"shares": shares, "cost": price, "date": today, "last": prices[sym]}
         _trade(state, today, "buy", sym, shares, prices[sym], f"{1 - ratio:.0%} below its 52-week high")
@@ -134,6 +173,10 @@ def step(state: dict, today: str, prices: Dict[str, float], highs: Dict[str, flo
         "date": today, "value": round(value(state, prices), 2),
         "spy": round(START_CASH * spy / start["SPY"], 2), "xlg": round(START_CASH * prices["XLG"] / start["XLG"], 2)}]
     state["spy_price"] = spy
+    # how far SPY and each company are below their 52-week highs, for the page
+    state["spy_below"] = round((1 - spy / highs["SPY"]) * 100, 1) if highs.get("SPY") else None
+    state["below"] = {s: round((1 - prices[s] / highs[s]) * 100, 1)
+                      for s in state["universe"] if s in prices and s in highs}
     state["last_run"] = today
     return state
 
@@ -211,7 +254,7 @@ def run(now: Optional[datetime] = None) -> Optional[dict]:
     state = load()
     if state and state["last_run"] == today:
         return None
-    quarter = f"{et.year}Q{(et.month - 1) // 3 + 1}"
+    quarter = quarter_of(today)
     universe, previous = (state or {}).get("universe", []), (state or {}).get("universe", [])
     if not state or state["universe_quarter"] != quarter:
         universe = top_companies(previous)
@@ -225,7 +268,31 @@ def run(now: Optional[datetime] = None) -> Optional[dict]:
     apply_splits(state, splits)
     save(step(state, today, prices, highs))
     logger.info("dip paper: %s value %.2f, %d positions", today, state["days"][-1]["value"], len(state["positions"]))
+    add_weekly_note(state, et.date())
     return state
+
+
+def week_facts(state: dict) -> dict:
+    days = state["days"][-6:]
+    first, last = days[0], days[-1]
+    return {"from": first["date"], "to": last["date"], "start_cash": START_CASH,
+            "account": [first["value"], last["value"]], "same_money_in_spy": [first["spy"], last["spy"]],
+            "same_money_in_xlg": [first["xlg"], last["xlg"]], "stocks_held": sorted(state["positions"]),
+            "trades": [t for t in state["trades"] if t["date"] >= first["date"]],
+            "selloffs": [{k: e[k] for k in ("symbol", "date", "move_pct")}
+                         for e in selloff.recent() if e["date"] >= first["date"]],
+            "spy_below_52_week_high_pct": state.get("spy_below")}
+
+
+def add_weekly_note(state: dict, today: date) -> None:
+    """One note per calendar week; tried again the next trading day if it failed."""
+    week = "{}W{:02d}".format(*today.isocalendar()[:2])
+    if state.get("note", {}).get("week") == week:
+        return
+    text = ai_notes.weekly(week_facts(state))
+    if text:
+        state["note"] = {"week": week, "date": today.isoformat(), "text": text}
+        save(state)
 
 
 async def loop() -> None:
@@ -246,8 +313,10 @@ def summary() -> dict:
     rules = {"start_cash": START_CASH, "max_positions": MAX_POSITIONS, "dip_pct": round(DIP * 100),
              "gain_pct": round(GAIN * 100), "universe": UNIVERSE_SIZE}
     state = load()
+    alerts = {"on": selloff.enabled(), "recent": selloff.recent(),
+              "min_drop_pct": round(selloff.MIN_DROP * 100), "min_times": selloff.MIN_UNUSUAL}
     if not state:
-        return {"started": False, "enabled": enabled(), "rules": rules}
+        return {"started": False, "enabled": enabled(), "rules": rules, "alerts": alerts}
     last = state["days"][-1]
     spy_price = state["spy_price"]
     positions = [{"symbol": s, "shares": p["shares"], "cost": round(p["cost"], 2), "price": p["last"],
@@ -259,7 +328,11 @@ def summary() -> dict:
             "xlg_return_pct": pct(last["xlg"]), "cash": round(state["cash"], 2),
             "spy_value": round(state["spy_shares"] * spy_price, 2),
             "positions": sorted(positions, key=lambda p: -p["value"]), "trades": state["trades"][::-1][:100],
-            "days": state["days"]}
+            "days": state["days"], "alerts": alerts, "note": state.get("note"),
+            "spy_below": state.get("spy_below"),
+            "closest": [{"symbol": s, "below_pct": b, "held": s in state["positions"]}
+                        for s, b in sorted(state.get("below", {}).items(), key=lambda x: -x[1])
+                        if s not in state["positions"]][:10]}
 
 
 @router.get("/dip")

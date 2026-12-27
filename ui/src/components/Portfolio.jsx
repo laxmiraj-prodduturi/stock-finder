@@ -143,26 +143,30 @@ export default function Portfolio({ watchlist, onScanAll, portfolio }) {
         <div className="port-header-actions">
           {someSelected && (
             <>
-              <button
-                className="port-scan-btn port-scan-btn--selected"
-                onClick={() => onScanAll([...selected])}
-                title="Scan selected positions"
-              >
-                Scan Selected ({selected.size})
-              </button>
+              {onScanAll && (
+                <button
+                  className="port-scan-btn port-scan-btn--selected"
+                  onClick={() => onScanAll([...selected])}
+                  title="Scan selected positions"
+                >
+                  Scan Selected ({selected.size})
+                </button>
+              )}
               <button className="port-clear-btn" onClick={clearSelection}>
                 Clear
               </button>
             </>
           )}
-          <button
-            className="port-scan-btn"
-            onClick={() => onScanAll(stocks.map(s => s.symbol))}
-            title="Scan all portfolio positions"
-            disabled={!stocks.length}
-          >
-            Scan All ({stocks.length})
-          </button>
+          {onScanAll && (
+            <button
+              className="port-scan-btn"
+              onClick={() => onScanAll(stocks.map(s => s.symbol))}
+              title="Scan all portfolio positions"
+              disabled={!stocks.length}
+            >
+              Scan All ({stocks.length})
+            </button>
+          )}
           <button className="port-clear-btn" onClick={portfolio?.refresh} disabled={portfolio?.loading}>
             {portfolio?.loading ? 'Refreshing…' : 'Refresh'}
           </button>

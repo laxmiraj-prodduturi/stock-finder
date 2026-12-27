@@ -32,7 +32,9 @@ def test_yesterdays_quote_is_not_todays_move():
 
 
 def test_one_email_per_stock_per_day(monkeypatch):
-    store.init()
+    store.init(), selloff.init()
+    asked = []
+    monkeypatch.setattr(selloff.ai_notes, "explain", lambda hit, news: asked.append(hit) or "Guidance was cut.")
     sent = []
     monkeypatch.setattr(selloff, "check", lambda now=None: [{"symbol": "AVGO", "move_pct": -8.0, "spy_pct": -0.2,
                                                              "times_usual": 3.9}])
@@ -40,6 +42,18 @@ def test_one_email_per_stock_per_day(monkeypatch):
     monkeypatch.setattr(notify, "send", lambda subject, body: sent.append((subject, body)) or True)
     assert len(selloff.alert(NOW)) == 1 and selloff.alert(NOW) == []
     assert sent[0][0] == "Sell-off: AVGO -8.0%" and "Guidance cut" in sent[0][1]
+    assert len(asked) == 1 and "AI note: Guidance was cut." in sent[0][1]
+    assert selloff.recent()[0]["note"] == "Guidance was cut."
+
+
+def test_at_most_three_ai_notes_a_day(monkeypatch):
+    selloff.init()
+    asked = []
+    monkeypatch.setattr(selloff.ai_notes, "explain", lambda hit, news: asked.append(hit) or "Why.")
+    monkeypatch.setattr(selloff, "_headlines", lambda s, now: ["News"])
+    for sym in ("AAA", "BBB", "CCC", "DDD", "EEE"):
+        selloff.record({"symbol": sym, "move_pct": -9.0}, "2027-03-01", NOW)
+    assert len(asked) == 3
 
 
 def test_off_unless_switched_on(monkeypatch):

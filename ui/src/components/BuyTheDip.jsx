@@ -20,7 +20,8 @@ export default function BuyTheDip() {
 
   const r = data.rules
   const subtitle = `${usd(r.start_cash, 0)} paper money · buys a top-${r.universe} company ${r.dip_pct}% below its 52-week high, `
-    + `sells at +${r.gain_pct}%, at most ${r.max_positions} stocks, idle money in SPY`
+    + `sells at +${r.gain_pct}%, rebalances each quarter, at most ${r.max_positions} stocks, idle money in SPY`
+  const a = data.alerts
 
   return (
     <>
@@ -28,6 +29,7 @@ export default function BuyTheDip() {
       <Banner kind="warn" title="An experiment, not a proven strategy.">
         In a 2017–2026 backtest these rules made about 11% a year; holding SPY made about 14%.
       </Banner>
+      {data.note && <Card title="This week" aside={`AI note, ${data.note.date}`}><p>{data.note.text}</p></Card>}
       {!data.started ? (
         <Empty title="Not started yet">
           {data.enabled ? 'The first run is the next trading day after 10:00 ET.' : 'Switched off here (DIP_PAPER is not set).'}
@@ -66,6 +68,26 @@ export default function BuyTheDip() {
               </div>
             ) : <Empty title="No dip stocks yet">All the money is in SPY until a top-{r.universe} company falls far enough.</Empty>}
           </Card>
+          <Card title="Closest to a buy"
+                aside={data.spy_below == null ? null : `SPY is ${data.spy_below}% below its 52-week high`}>
+            <div className="k-table-wrap">
+              <table className="k-table">
+                <thead><tr><th>Stock</th><th className="k-num">Below 52-week high</th><th>Status</th></tr></thead>
+                <tbody>
+                  {data.closest.map(c => (
+                    <tr key={c.symbol}>
+                      <td><strong>{c.symbol}</strong></td><td className="k-num">{c.below_pct}%</td>
+                      <td className="k-muted">
+                        {c.below_pct < r.dip_pct ? `needs ${(r.dip_pct - c.below_pct).toFixed(1)} points more`
+                          : data.positions.length >= r.max_positions ? 'qualifies, but all places are taken'
+                            : 'qualifies at the next run'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
           <Card title="Trades">
             <div className="k-table-wrap">
               <table className="k-table">
@@ -85,6 +107,26 @@ export default function BuyTheDip() {
           <span className="k-muted">Difference from SPY so far: {signedUsd(data.value - data.days[data.days.length - 1].spy)}. Prices only; dividends are not counted.</span>
         </>
       )}
+      <Card title="Unusual sell-offs"
+            aside={`${a.on ? '' : 'Checks are off here · '}down ${a.min_drop_pct}%+ and ${a.min_times}× its usual move`}>
+        {a.recent.length ? (
+          <div className="k-table-wrap">
+            <table className="k-table">
+              <thead><tr><th>Date</th><th>Stock</th><th className="k-num">Move</th><th className="k-num">× usual</th>
+                <th>Likely cause</th></tr></thead>
+              <tbody>
+                {a.recent.map(e => (
+                  <tr key={e.date + e.symbol}>
+                    <td className="k-muted">{e.date}</td><td><strong>{e.symbol}</strong></td>
+                    <td className="k-num k-bad">{pct(e.move_pct, 1)}</td><td className="k-num">{e.times_usual}</td>
+                    <td>{e.note || e.headlines[0] || <span className="k-muted">No headlines found</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <Empty title="None yet">An alert is information only; the account buys on its own {r.dip_pct}% rule.</Empty>}
+      </Card>
     </>
   )
 }
