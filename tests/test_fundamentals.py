@@ -27,3 +27,10 @@ def test_slim_keeps_only_full_year_figures():
 def test_cik_comes_from_the_row_of_its_ticker():
     text = "{|\n! Symbol !! CIK\n|-\n| {{NyseSymbol|MMM}} || 3M || 0000066740\n|-\n| ABT || Abbott || 0000001800\n|}"
     assert f.ciks_in_table(text) == {"MMM": "0000066740", "ABT": "0000001800"}
+
+
+def test_a_thin_month_uses_the_one_before():
+    from research.fundamentals import fill_thin_months
+    full = {f"S{i}": str(i) for i in range(450)}
+    out = fill_thin_months({"2019-02": {"A": "1"}, "2019-01": full})
+    assert out["2019-02"] == full

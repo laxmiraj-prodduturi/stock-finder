@@ -3,6 +3,7 @@
 !README.md
 !src
 !api
+!research/*.py
 !ui/dist
 **/__pycache__
 **/*.pyc

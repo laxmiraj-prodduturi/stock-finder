@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from api.auth import AUTH_USERNAME, create_token, decode_token, verify_password
 
-from api import analytics, dip_paper, dip_research, daily_picks, market_calendar, overview, performance, picks_service, selloff, universe
+from api import analytics, dip_paper, dip_research, rankings, daily_picks, market_calendar, overview, performance, picks_service, selloff, universe
 from api.top50 import labels as top50_labels, router as top50_router, service as top50_service, store as top50_store
 from api.trade_research import paper as trade_paper, router as trade_research_router, store as trade_research_store
 from api.weekly import paper as weekly_paper, router as weekly_router, service as weekly_service, store as weekly_store
@@ -96,6 +96,11 @@ async def lifespan(app: FastAPI):
     if selloff.enabled() and _tradier_key:
         selloff_job = asyncio.create_task(selloff.loop())
         logger.info("Sell-off alerts: checking every %d minutes in market hours", selloff.CHECK_EVERY // 60)
+    rankings.init()
+    rankings_job = None
+    if rankings.enabled():
+        rankings_job = asyncio.create_task(rankings.loop())
+        logger.info("Stock rankings: ranked after each close")
     dip_paper.init()
     dip_research.init()
     dip_job = None
@@ -134,7 +139,7 @@ async def lifespan(app: FastAPI):
         weekly_watch_job = asyncio.create_task(weekly_router.watch_loop())
         logger.info("Weekly Picks: receiving picks at %s and paper trading them", weekly_router.IMPORT_PATH)
     yield
-    for task in (daily_job, selloff_job, dip_job, top50_job, top50_labels_job, trade_paper_job, trade_auto_job,
+    for task in (daily_job, selloff_job, dip_job, rankings_job, top50_job, top50_labels_job, trade_paper_job, trade_auto_job,
                  weekly_research_job, weekly_paper_job, weekly_watch_job, radar_watch_job, radar_worker_job):
         if task:
             task.cancel()
@@ -146,6 +151,7 @@ app.include_router(weekly_router.router)
 app.include_router(radar_router.router)
 app.include_router(backtest_api.router)
 app.include_router(dip_paper.router)
+app.include_router(rankings.router)
 
 app.add_middleware(
     CORSMiddleware,

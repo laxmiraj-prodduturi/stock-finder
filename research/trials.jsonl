@@ -539,3 +539,30 @@
 {"at": "2026-12-26T19:03:00+00:00", "params": {"park_in_spy": true, "sell": "never"}, "periods": 515, "sharpe": 0.09440011913143845, "strategy": "dip50", "window": "2017..2026"}
 {"at": "2026-12-26T19:04:13+00:00", "params": {"max_positions": 15, "park_in_spy": true, "sell": "gain"}, "periods": 515, "sharpe": 0.08902261049029872, "strategy": "dip50", "window": "2017..2026"}
 {"at": "2026-12-26T19:13:23+00:00", "params": {"max_positions": 15, "park_in_spy": true, "rebalance": "quarterly", "sell": "gain"}, "periods": 515, "sharpe": 0.08318049118389158, "strategy": "dip50", "window": "2017..2026"}
+{"at": "2026-12-28T00:57:37+00:00", "params": {"n": 10, "score": "all", "universe": 100}, "periods": 515, "sharpe": 0.0917244674778987, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:57:37+00:00", "params": {"n": 10, "score": "momentum", "universe": 100}, "periods": 515, "sharpe": 0.08368158699278354, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:57:37+00:00", "params": {"n": 10, "score": "trend", "universe": 100}, "periods": 515, "sharpe": 0.10859355373985581, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:57:37+00:00", "params": {"n": 10, "score": "value", "universe": 100}, "periods": 515, "sharpe": 0.08436345978283102, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:57:37+00:00", "params": {"n": 10, "score": "quality", "universe": 100}, "periods": 515, "sharpe": 0.1004973207146883, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:57:37+00:00", "params": {"n": 10, "score": "growth", "universe": 100}, "periods": 515, "sharpe": 0.1218970443097184, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:57:55+00:00", "params": {"n": 10, "score": "all", "universe": 100}, "periods": 515, "sharpe": 0.0917244674778987, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:57:55+00:00", "params": {"n": 10, "score": "momentum", "universe": 100}, "periods": 515, "sharpe": 0.08368158699278354, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:57:55+00:00", "params": {"n": 10, "score": "trend", "universe": 100}, "periods": 515, "sharpe": 0.10859355373985581, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:57:55+00:00", "params": {"n": 10, "score": "value", "universe": 100}, "periods": 515, "sharpe": 0.08436345978283102, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:57:55+00:00", "params": {"n": 10, "score": "quality", "universe": 100}, "periods": 515, "sharpe": 0.1004973207146883, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:57:55+00:00", "params": {"n": 10, "score": "growth", "universe": 100}, "periods": 515, "sharpe": 0.1218970443097184, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:36+00:00", "params": {"n": 10, "score": "all", "universe": 100}, "periods": 515, "sharpe": 0.09189618265256798, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:36+00:00", "params": {"n": 10, "score": "momentum", "universe": 100}, "periods": 515, "sharpe": 0.08064450593951719, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:36+00:00", "params": {"n": 10, "score": "trend", "universe": 100}, "periods": 515, "sharpe": 0.10762041971582215, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:36+00:00", "params": {"n": 10, "score": "value", "universe": 100}, "periods": 515, "sharpe": 0.07906319485473193, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:36+00:00", "params": {"n": 10, "score": "quality", "universe": 100}, "periods": 515, "sharpe": 0.09745803439119377, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:36+00:00", "params": {"n": 10, "score": "growth", "universe": 100}, "periods": 515, "sharpe": 0.12105355375185546, "strategy": "scores", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:47+00:00", "params": {"n": 30, "score": ["quality"]}, "periods": 515, "sharpe": -0.0421376868987766, "strategy": "quality_value", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:47+00:00", "params": {"n": 30, "score": ["value"]}, "periods": 515, "sharpe": 0.008448174117374595, "strategy": "quality_value", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:47+00:00", "params": {"n": 30, "score": ["quality", "value"]}, "periods": 515, "sharpe": -0.0016752368292922812, "strategy": "quality_value", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:47+00:00", "params": {"n": 30, "score": ["quality", "momentum"]}, "periods": 515, "sharpe": -0.005537729625489631, "strategy": "quality_value", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:47+00:00", "params": {"n": 30, "score": ["quality", "value", "momentum"]}, "periods": 515, "sharpe": -0.033200099354771424, "strategy": "quality_value", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:57+00:00", "params": {"by_value": true, "n": 10}, "periods": 515, "sharpe": 0.14191753614021635, "strategy": "largest", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:57+00:00", "params": {"by_value": true, "n": 30}, "periods": 515, "sharpe": 0.13345074088343264, "strategy": "largest", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:57+00:00", "params": {"by_value": true, "n": 50}, "periods": 515, "sharpe": 0.1312754871084859, "strategy": "largest", "window": "2017..2026"}
+{"at": "2026-12-28T00:58:57+00:00", "params": {"by_value": false, "n": 30}, "periods": 515, "sharpe": 0.1221177058697208, "strategy": "largest", "window": "2017..2026"}

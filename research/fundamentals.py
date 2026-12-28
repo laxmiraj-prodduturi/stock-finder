@@ -69,11 +69,22 @@ def ciks_in_table(wikitext: str) -> Dict[str, str]:
     return out
 
 
+def fill_thin_months(tables: Dict[str, dict]) -> Dict[str, dict]:
+    """Some page revisions parse to a few dozen companies (2019-02 to 04): use the month before."""
+    last: dict = {}
+    out = {}
+    for month in sorted(tables):
+        if len(tables[month]) >= 400:
+            last = tables[month]
+        out[month] = last or tables[month]
+    return out
+
+
 def monthly_ciks() -> Dict[str, Dict[str, str]]:
     """{'YYYY-MM': {ticker: CIK}} for the revisions research.history already picked."""
     path = SEC_DIR / "monthly_ciks.json"
     if path.exists():
-        return json.loads(path.read_text())
+        return fill_thin_months(json.loads(path.read_text()))
     picked = json.loads((history.CACHE / "sp500_monthly.json").read_text())
     revids = sorted({v["revid"] for v in picked.values()})
     tables: Dict[int, Dict[str, str]] = {}
@@ -86,7 +97,7 @@ def monthly_ciks() -> Dict[str, Dict[str, str]]:
     out = {month: tables.get(v["revid"], {}) for month, v in picked.items()}
     SEC_DIR.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(out))
-    return out
+    return fill_thin_months(out)
 
 
 # ── filings ──────────────────────────────────────────────────────────────────

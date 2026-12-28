@@ -12,6 +12,7 @@ COPY src ./src
 RUN pip install ".[api]"
 
 COPY api ./api
+COPY research ./research
 COPY ui/dist ./ui/dist
 
 RUN useradd --system --uid 10010 stockfinder && mkdir /data && chown stockfinder /data

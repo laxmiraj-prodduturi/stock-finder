@@ -182,3 +182,6 @@ button.k-card:hover, a.k-card:hover { border-color: var(--border-strong); backgr
 }
 .k-empty strong { color: var(--text-strong); font-size: 15px; }
 .k-loading { color: var(--muted); padding: 24px 0; }
+
+/* the rankings table is wide: tighter cells so the 52-week range fits */
+.rank-table th, .rank-table td { padding-left: 6px; padding-right: 6px; white-space: nowrap; }

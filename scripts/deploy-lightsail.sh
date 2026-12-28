@@ -33,7 +33,7 @@ fail() { printf '\n\033[31mStopped: %s\033[0m\n' "$*" >&2; exit 1; }
 
 cd "$(git rev-parse --show-toplevel)"
 commit=$(git rev-parse --short HEAD)
-[[ -z "$(git status --porcelain -- api src ui/src pyproject.toml Dockerfile deploy)" ]] || commit="$commit+dirty"
+[[ -z "$(git status --porcelain -- api research/*.py src ui/src pyproject.toml Dockerfile deploy)" ]] || commit="$commit+dirty"
 echo "Deploying $commit: $(git log -1 --format=%s)"
 
 if [[ "$skip_tests" == false ]]; then
@@ -47,8 +47,8 @@ say "Building the UI"
 
 say "Copying code to the server"
 "${SSH[@]}" "mkdir -p ~/$REMOTE && find ~/$REMOTE -mindepth 1 -maxdepth 1 ! -name deploy -exec rm -rf {} +"
-COPYFILE_DISABLE=1 tar --no-xattrs --exclude=__pycache__ --exclude='*.db' --exclude=.env -cf - \
-  pyproject.toml README.md Dockerfile .dockerignore src api deploy ui/dist \
+COPYFILE_DISABLE=1 tar --no-xattrs --exclude=__pycache__ --exclude='*.db' --exclude=.env --exclude=.cache --exclude=reports -cf - \
+  pyproject.toml README.md Dockerfile .dockerignore src api research deploy ui/dist \
   | "${SSH[@]}" "tar -x -C ~/$REMOTE"
 "${SSH[@]}" "echo $commit > ~/$REMOTE/DEPLOYED_COMMIT"
 

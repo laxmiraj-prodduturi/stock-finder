@@ -1,0 +1,291 @@
+{
+ "strategy": "scores",
+ "title": "Three-month factor scores",
+ "created": "2026-12-28T00:58:36+00:00",
+ "period": {
+  "start": "2017-01-01",
+  "end": "2026-11-20"
+ },
+ "costs": {
+  "slippage_bps": 5.0,
+  "half_spread_bps": 2.0,
+  "commission_per_share": 0.0,
+  "per_side_pct": 0.07,
+  "text": "5 bps slippage + 2 bps half-spread per side, no commission"
+ },
+ "passes": false,
+ "results": {
+  "all": {
+   "2017..2026": {
+    "buy": 4.48,
+    "sell": 3.1,
+    "all": 3.48,
+    "spy": 3.83,
+    "t_spread": 0.85,
+    "months_buy_beat_spy": 50,
+    "buy_picks_beat_spy": 49,
+    "sell_picks_lagged_spy": 55,
+    "months": 116
+   },
+   "2017-21": {
+    "buy": 3.67,
+    "sell": 2.54,
+    "all": 3.6,
+    "spy": 4.15,
+    "t_spread": 0.58,
+    "months_buy_beat_spy": 42,
+    "buy_picks_beat_spy": 51,
+    "sell_picks_lagged_spy": 57,
+    "months": 60
+   },
+   "2022-26": {
+    "buy": 5.35,
+    "sell": 3.71,
+    "all": 3.34,
+    "spy": 3.49,
+    "t_spread": 0.62,
+    "months_buy_beat_spy": 59,
+    "buy_picks_beat_spy": 46,
+    "sell_picks_lagged_spy": 52,
+    "months": 56
+   },
+   "portfolio": {
+    "cagr": 14.14,
+    "cagr_2017_21": 17.95,
+    "cagr_2022_26": 10.42,
+    "max_dd": -45.1,
+    "sharpe": 0.663,
+    "2022": -16.6,
+    "turnover_pct": 362
+   }
+  },
+  "momentum": {
+   "2017..2026": {
+    "buy": 5.47,
+    "sell": 3.31,
+    "all": 3.46,
+    "spy": 3.81,
+    "t_spread": 0.87,
+    "months_buy_beat_spy": 54,
+    "buy_picks_beat_spy": 48,
+    "sell_picks_lagged_spy": 55,
+    "months": 115
+   },
+   "2017-21": {
+    "buy": 3.77,
+    "sell": 3.14,
+    "all": 3.59,
+    "spy": 4.12,
+    "t_spread": 0.24,
+    "months_buy_beat_spy": 49,
+    "buy_picks_beat_spy": 45,
+    "sell_picks_lagged_spy": 55,
+    "months": 59
+   },
+   "2022-26": {
+    "buy": 7.27,
+    "sell": 3.5,
+    "all": 3.32,
+    "spy": 3.49,
+    "t_spread": 0.88,
+    "months_buy_beat_spy": 59,
+    "buy_picks_beat_spy": 52,
+    "sell_picks_lagged_spy": 56,
+    "months": 56
+   },
+   "portfolio": {
+    "cagr": 13.36,
+    "cagr_2017_21": 14.36,
+    "cagr_2022_26": 11.91,
+    "max_dd": -52.9,
+    "sharpe": 0.582,
+    "2022": -9.0,
+    "turnover_pct": 380
+   }
+  },
+  "trend": {
+   "2017..2026": {
+    "buy": 5.6,
+    "sell": 3.16,
+    "all": 3.47,
+    "spy": 3.83,
+    "t_spread": 1.24,
+    "months_buy_beat_spy": 56,
+    "buy_picks_beat_spy": 49,
+    "sell_picks_lagged_spy": 55,
+    "months": 116
+   },
+   "2017-21": {
+    "buy": 4.2,
+    "sell": 2.92,
+    "all": 3.6,
+    "spy": 4.15,
+    "t_spread": 0.57,
+    "months_buy_beat_spy": 52,
+    "buy_picks_beat_spy": 48,
+    "sell_picks_lagged_spy": 56,
+    "months": 60
+   },
+   "2022-26": {
+    "buy": 7.09,
+    "sell": 3.41,
+    "all": 3.33,
+    "spy": 3.49,
+    "t_spread": 1.12,
+    "months_buy_beat_spy": 61,
+    "buy_picks_beat_spy": 51,
+    "sell_picks_lagged_spy": 54,
+    "months": 56
+   },
+   "portfolio": {
+    "cagr": 17.98,
+    "cagr_2017_21": 18.24,
+    "cagr_2022_26": 17.59,
+    "max_dd": -39.1,
+    "sharpe": 0.776,
+    "2022": -9.8,
+    "turnover_pct": 479
+   }
+  },
+  "value": {
+   "2017..2026": {
+    "buy": 3.14,
+    "sell": 5.87,
+    "all": 3.48,
+    "spy": 3.83,
+    "t_spread": -1.27,
+    "months_buy_beat_spy": 44,
+    "buy_picks_beat_spy": 45,
+    "sell_picks_lagged_spy": 50,
+    "months": 116
+   },
+   "2017-21": {
+    "buy": 2.83,
+    "sell": 4.85,
+    "all": 3.61,
+    "spy": 4.15,
+    "t_spread": -0.8,
+    "months_buy_beat_spy": 42,
+    "buy_picks_beat_spy": 42,
+    "sell_picks_lagged_spy": 51,
+    "months": 60
+   },
+   "2022-26": {
+    "buy": 3.47,
+    "sell": 6.97,
+    "all": 3.34,
+    "spy": 3.49,
+    "t_spread": -0.98,
+    "months_buy_beat_spy": 46,
+    "buy_picks_beat_spy": 48,
+    "sell_picks_lagged_spy": 50,
+    "months": 56
+   },
+   "portfolio": {
+    "cagr": 10.38,
+    "cagr_2017_21": 10.83,
+    "cagr_2022_26": 9.54,
+    "max_dd": -43.4,
+    "sharpe": 0.57,
+    "2022": -0.7,
+    "turnover_pct": 200
+   }
+  },
+  "quality": {
+   "2017..2026": {
+    "buy": 4.51,
+    "sell": 2.97,
+    "all": 3.48,
+    "spy": 3.83,
+    "t_spread": 1.14,
+    "months_buy_beat_spy": 58,
+    "buy_picks_beat_spy": 50,
+    "sell_picks_lagged_spy": 54,
+    "months": 116
+   },
+   "2017-21": {
+    "buy": 4.64,
+    "sell": 2.69,
+    "all": 3.61,
+    "spy": 4.15,
+    "t_spread": 1.1,
+    "months_buy_beat_spy": 57,
+    "buy_picks_beat_spy": 54,
+    "sell_picks_lagged_spy": 57,
+    "months": 60
+   },
+   "2022-26": {
+    "buy": 4.38,
+    "sell": 3.27,
+    "all": 3.34,
+    "spy": 3.49,
+    "t_spread": 0.54,
+    "months_buy_beat_spy": 59,
+    "buy_picks_beat_spy": 46,
+    "sell_picks_lagged_spy": 50,
+    "months": 56
+   },
+   "portfolio": {
+    "cagr": 13.5,
+    "cagr_2017_21": 20.87,
+    "cagr_2022_26": 6.47,
+    "max_dd": -33.9,
+    "sharpe": 0.703,
+    "2022": -24.9,
+    "turnover_pct": 175
+   }
+  },
+  "growth": {
+   "2017..2026": {
+    "buy": 5.72,
+    "sell": 3.57,
+    "all": 3.49,
+    "spy": 3.83,
+    "t_spread": 1.28,
+    "months_buy_beat_spy": 58,
+    "buy_picks_beat_spy": 52,
+    "sell_picks_lagged_spy": 55,
+    "months": 116
+   },
+   "2017-21": {
+    "buy": 5.06,
+    "sell": 3.09,
+    "all": 3.62,
+    "spy": 4.15,
+    "t_spread": 0.91,
+    "months_buy_beat_spy": 55,
+    "buy_picks_beat_spy": 53,
+    "sell_picks_lagged_spy": 54,
+    "months": 60
+   },
+   "2022-26": {
+    "buy": 6.42,
+    "sell": 4.09,
+    "all": 3.35,
+    "spy": 3.49,
+    "t_spread": 0.9,
+    "months_buy_beat_spy": 61,
+    "buy_picks_beat_spy": 51,
+    "sell_picks_lagged_spy": 55,
+    "months": 56
+   },
+   "portfolio": {
+    "cagr": 20.01,
+    "cagr_2017_21": 23.33,
+    "cagr_2022_26": 16.66,
+    "max_dd": -30.6,
+    "sharpe": 0.873,
+    "2022": -17.8,
+    "turnover_pct": 164
+   }
+  },
+  "hold SPY": {
+   "cagr": 13.69,
+   "cagr_2017_21": 18.11,
+   "cagr_2022_26": 9.23,
+   "max_dd": -33.8,
+   "sharpe": 0.82,
+   "2022": -18.2
+  }
+ }
+}

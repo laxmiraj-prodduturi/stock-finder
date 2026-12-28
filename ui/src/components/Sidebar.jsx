@@ -5,6 +5,9 @@ import { Badge, Icon } from '../ui/kit'
 
 export const GROUPS = [
   { label: null, items: [{ id: 'dip', label: 'Buy the Dip', icon: 'overview', meta: 'paper' }] },
+  { label: 'Research', items: [
+    { id: 'rankings', label: 'Stock rankings', badge: 'rankings' },
+  ] },
   { label: 'Real account', items: [
     { id: 'portfolio', label: 'Portfolio' },
     { id: 'orders', label: 'Orders', live: true },
@@ -13,7 +16,7 @@ export const GROUPS = [
 
 export const PAGE_IDS = GROUPS.flatMap(g => g.items.map(i => i.id))
 
-export default function Sidebar({ activePage, onNavigate, user, onLogout }) {
+export default function Sidebar({ activePage, onNavigate, badges = {}, user, onLogout }) {
   const [open, setOpen] = useState(false)   // phone width only: the menu folds away
   const go = id => { onNavigate(id); setOpen(false) }
   return (
@@ -37,6 +40,7 @@ export default function Sidebar({ activePage, onNavigate, user, onLogout }) {
                       aria-current={active ? 'page' : undefined} onClick={() => go(item.id)}>
                 {item.icon && <Icon name={item.icon} />}
                 {item.label}
+                {badges[item.badge] > 0 && <span className="side-count" title="New in the top 10">{badges[item.badge]}</span>}
                 {item.live && <span className="side-meta"><Badge kind="live" title="Orders placed here go to your real Tradier account">LIVE</Badge></span>}
                 {item.meta && <span className="side-meta">{item.meta}</span>}
               </button>

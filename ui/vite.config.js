@@ -22,6 +22,7 @@ export default defineConfig({
       '/radar':    'http://localhost:8000',
       '/backtest': 'http://localhost:8000',
       '/dip':      'http://localhost:8000',
+      '/rankings': 'http://localhost:8000',
       '/auth':     'http://localhost:8000',
     },
   },
